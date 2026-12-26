@@ -23,7 +23,6 @@ A native Android client for **vLLM-Omni Fish Realtime1-Mini**, designed for a GP
   - bundled on-device Python 3.10 sandbox for calculations and data transformations
 - Local captions, bounded diagnostics, and permissions requested only when used.
 
-See [`FRONTEND.md`](FRONTEND.md) for the page-by-page UX specification and [`PYTHON_SANDBOX.md`](PYTHON_SANDBOX.md) for Python libraries, limits, and verification commands.
 
 ## Backend
 
@@ -117,15 +116,15 @@ In a debug build, start a call and scroll to **Settings → Realtime audio tests
 
 ## Python sandbox
 
-`python_sandbox` executes short local Python 3.10 scripts using bundled basic libraries plus aggressive timeouts and an isolated service watchdog. It supports structured JSON output and manual editing on the Tools page. See [`PYTHON_SANDBOX.md`](PYTHON_SANDBOX.md) for libraries, limits, resource controls, and security caveats.
+`python_sandbox` executes short local Python 3.10 scripts using bundled basic libraries plus aggressive timeouts and an isolated service watchdog. It supports structured JSON output and manual editing on the Tools page.
 
 ## Voice cloning
 
-The updated Fish S2-Pro endpoint supports registered clone names and inline `data:...;base64,...` reference audio with `ref_text`. Use a free-form voice name or **Settings → Voice cloning → Choose reference audio** with its transcript. Inline references are configured on the first session update, not changed mid-session. Output defaults to 44.1 kHz. See [`VOICE_CLONING.md`](VOICE_CLONING.md) for protocol details, limits, consent guidance, and the registered Cantonese `my_yue_demo` verification.
+The updated Fish S2-Pro endpoint supports registered clone names and inline `data:...;base64,...` reference audio with `ref_text`. Use a free-form voice name or **Settings → Voice cloning → Choose reference audio** with its transcript. Inline references are configured on the first session update, not changed mid-session. Output defaults to 44.1 kHz.
 
 ## Client-observed latency
 
-The Conversation page measures TTFT text, first audio packet, and AudioTrack playback start from the final speech PCM append (excluding trailing silence). See [`LATENCY.md`](LATENCY.md) for the actual three measurements and timing limitations. Screenshots are in `docs/images/latency-fresh-session.png` and `docs/images/latency-latest.png`.
+The Conversation page measures TTFT text, first audio packet, and AudioTrack playback start from the final speech PCM append (excluding trailing silence). Screenshots are in `docs/images/latency-fresh-session.png` and `docs/images/latency-latest.png`.
 
 ## Acceptance checks
 

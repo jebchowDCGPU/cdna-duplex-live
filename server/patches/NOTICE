@@ -16,4 +16,4 @@ Upstream `vllm-project/vllm-omni` is licensed under the Apache License, Version 
 remain subject to the Apache License, Version 2.0. All other original repository
 content (Android client, deploy configs, scripts, and documentation) is licensed
 under the MIT License in the repository root `LICENSE`, except where third-party
-artwork or assets note separate terms (see `android-client/docs/LIVE2D_PLAN.md`).
+artwork or assets are subject to separate rights terms.

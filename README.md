@@ -13,7 +13,6 @@ cdna-duplex-live/
 │   ├── scripts/             # Launch, quantization, benchmark, and live test scripts
 │   ├── quant/               # MXFP4 MoE quantization helper + index snapshot
 │   └── aiter_configs/       # Tuned AITER CSV config (fmoe_mi350p_128.csv)
-├── docs/                    # Staging notes (README_STAGING.md)
 └── LICENSE                  # MIT (see server/patches/NOTICE for Apache-2.0 server patchset)
 ```
 
@@ -55,7 +54,7 @@ cd android-client
 ./gradlew :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest
 ```
 
-See [`android-client/README.md`](android-client/README.md), [`android-client/FRONTEND.md`](android-client/FRONTEND.md), and [`android-client/docs/LIVE2D_PLAN.md`](android-client/docs/LIVE2D_PLAN.md) for client architecture, tools (calculator, web search/fetch, isolated Python sandbox, device helpers), and artwork notes.
+See [`android-client/README.md`](android-client/README.md) for client architecture and tools (calculator, web search/fetch, isolated Python sandbox, device helpers).
 
 > **Note:** `android-client/app/build.gradle.kts` keeps `applicationId = "ai.vllm.fishlive"` for backwards compatibility with existing installs and instrumentation test commands.
 
@@ -68,4 +67,4 @@ See [`android-client/README.md`](android-client/README.md), [`android-client/FRO
 
 - Original code, deploy configs, scripts, Android client, and documentation: **MIT** ([`LICENSE`](LICENSE)).
 - Server patchset and `voice_registry.py` derived from `vllm-project/vllm-omni`: **Apache-2.0** ([`server/patches/NOTICE`](server/patches/NOTICE)).
-- Character/background artwork in `android-client/app/src/main/res/drawable-nodpi/` is subject to separate rights terms noted in [`android-client/docs/LIVE2D_PLAN.md`](android-client/docs/LIVE2D_PLAN.md).
+- Character/background artwork in `android-client/app/src/main/res/drawable-nodpi/` is subject to separate rights terms from the code license.
