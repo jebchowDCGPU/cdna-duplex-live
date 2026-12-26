@@ -1,0 +1,19 @@
+Third-Party License Notice
+
+The files in this directory (`server/patches/`) are derived from and patch the
+upstream project:
+
+  vllm-project/vllm-omni
+  https://github.com/vllm-project/vllm-omni.git
+  Base commit: 9729d9fae43c8e4f894f32b08c5ffefe1cc20319
+
+Upstream `vllm-project/vllm-omni` is licensed under the Apache License, Version 2.0
+(http://www.apache.org/licenses/LICENSE-2.0). Accordingly:
+
+  - `mi350p-duplex-runtime.patch` (diffs against Apache-2.0 upstream files) and
+  - `untracked/vllm_omni/model_executor/models/fish_realtime/duplex/voice_registry.py`
+
+remain subject to the Apache License, Version 2.0. All other original repository
+content (Android client, deploy configs, scripts, and documentation) is licensed
+under the MIT License in the repository root `LICENSE`, except where third-party
+artwork or assets note separate terms (see `android-client/docs/LIVE2D_PLAN.md`).

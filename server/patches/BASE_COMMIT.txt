@@ -1,0 +1,56 @@
+upstream: https://github.com/vllm-project/vllm-omni.git
+branch: main
+base_commit: 9729d9fae43c8e4f894f32b08c5ffefe1cc20319
+base_summary: 9729d9f [Bugfix][IndexTTS] Fix off-by-one mel positions in IndexTTS 2 and 2.5 decode (#12839)
+
+=== git status -s (excluding .bak*) ===
+ M vllm_omni/core/sched/omni_ar_scheduler.py
+ M vllm_omni/core/sched/omni_generation_scheduler.py
+ M vllm_omni/core/sched/omni_scheduler_mixin.py
+ M vllm_omni/core/sched/output.py
+ M vllm_omni/diffusion/diffusion_kv/initialization.py
+ M vllm_omni/engine/__init__.py
+ M vllm_omni/engine/duplex/session/control.py
+ M vllm_omni/engine/duplex/session/model_channel.py
+ M vllm_omni/engine/duplex/session/runner.py
+ M vllm_omni/engine/stage_pool.py
+ M vllm_omni/entrypoints/openai/api_server.py
+ M vllm_omni/metrics/stat_logger.py
+ M vllm_omni/model_executor/models/fish_omni/fish_omni_model.py
+ M vllm_omni/model_executor/models/fish_realtime/atd.py
+ M vllm_omni/model_executor/models/fish_realtime/duplex/output_router.py
+ M vllm_omni/model_executor/models/fish_realtime/duplex/plugin.py
+ M vllm_omni/model_executor/models/fish_realtime/duplex/turn_controller.py
+ M vllm_omni/model_executor/models/fish_realtime/thinker.py
+ M vllm_omni/model_executor/models/fish_speech/fish_speech_dac_decoder.py
+ M vllm_omni/model_executor/stage_input_processors/fish_realtime.py
+ M vllm_omni/outputs/output_processor.py
+ M vllm_omni/worker/triton_attention_warmup.py
+ M vllm_omni/worker_v2/omni_generation_model_runner.py
+?? vllm_omni/model_executor/models/fish_realtime/duplex/voice_registry.py
+
+=== git diff --stat ===
+ vllm_omni/core/sched/omni_ar_scheduler.py          |   7 +-
+ vllm_omni/core/sched/omni_generation_scheduler.py  |   5 +-
+ vllm_omni/core/sched/omni_scheduler_mixin.py       |   5 +-
+ vllm_omni/core/sched/output.py                     |   3 +-
+ vllm_omni/diffusion/diffusion_kv/initialization.py |  18 +-
+ vllm_omni/engine/__init__.py                       |   2 +
+ vllm_omni/engine/duplex/session/control.py         |  50 +-
+ vllm_omni/engine/duplex/session/model_channel.py   |  30 +
+ vllm_omni/engine/duplex/session/runner.py          |  40 +
+ vllm_omni/engine/stage_pool.py                     |  22 +
+ vllm_omni/entrypoints/openai/api_server.py         |  61 +-
+ vllm_omni/metrics/stat_logger.py                   |   5 +-
+ .../models/fish_omni/fish_omni_model.py            |   2 +-
+ .../model_executor/models/fish_realtime/atd.py     |   2 +-
+ .../models/fish_realtime/duplex/output_router.py   | 250 +++++-
+ .../models/fish_realtime/duplex/plugin.py          | 935 +++++++++++++++++++--
+ .../models/fish_realtime/duplex/turn_controller.py |  11 +
+ .../model_executor/models/fish_realtime/thinker.py |   2 +-
+ .../models/fish_speech/fish_speech_dac_decoder.py  |   2 +-
+ .../stage_input_processors/fish_realtime.py        |  66 +-
+ vllm_omni/outputs/output_processor.py              |  27 +
+ vllm_omni/worker/triton_attention_warmup.py        |   3 +-
+ .../worker_v2/omni_generation_model_runner.py      |   3 +-
+ 23 files changed, 1446 insertions(+), 105 deletions(-)

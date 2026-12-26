@@ -1,0 +1,24 @@
+<?xml version='1.0' encoding='utf-8' standalone='yes' ?>
+<map>
+    <string name="voice">my_yue_demo</string>
+    <int name="outputRate" value="44100" />
+    <string name="server">ws://192.168.12.10:8091/v1/realtime?autostart=0</string>
+    <string name="model">/staging/models/realtime1-mini-thinker-mxfp4-moe</string>
+    <string name="instructions">You are a concise natural voice assistant. Respond in English using brief spoken answers. Use the declared calculator tool whenever the user asks for arithmetic: do not calculate it yourself. Output exactly one tool call in this XML form with no surrounding explanation: <tool_call><function=calculator><parameter=expression>ARITHMETIC_EXPRESSION</parameter></function></tool_call>. Use plain arithmetic text, and wait for the actual function_call_output before answering with the result. Never invent a result. For all other declared tools, use the same XML form with exact function and parameter names and at most one call per turn.</string>
+    <boolean name="tools_v2_web_fetch" value="true" />
+    <boolean name="reconnect" value="true" />
+    <set name="enabledTools">
+        <string>calculator</string>
+        <string>get_device_location</string>
+        <string>get_battery_status</string>
+        <string>get_current_datetime</string>
+        <string>web_fetch</string>
+        <string>set_flashlight</string>
+    </set>
+    <string name="apiKey"></string>
+    <boolean name="speakerDefault" value="true" />
+    <boolean name="audioProcessing" value="true" />
+    <string name="referenceAudioUri"></string>
+    <string name="referenceAudioMime">audio/wav</string>
+    <string name="referenceText"></string>
+</map>

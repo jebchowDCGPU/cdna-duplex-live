@@ -1,0 +1,2542 @@
+diff --git a/vllm_omni/core/sched/omni_ar_scheduler.py b/vllm_omni/core/sched/omni_ar_scheduler.py
+index 9e256ad..26eb4cd 100644
+--- a/vllm_omni/core/sched/omni_ar_scheduler.py
++++ b/vllm_omni/core/sched/omni_ar_scheduler.py
+@@ -27,7 +27,10 @@ from vllm.v1.engine import EngineCoreEventType, EngineCoreOutput, EngineCoreOutp
+ from vllm.v1.metrics.perf import PerfStats
+ from vllm.v1.outputs import DraftTokenIds, ModelRunnerOutput
+ from vllm.v1.request import Request, RequestStatus, StreamingUpdate
+-from vllm.v1.spec_decode.metrics import SpecDecodingStats
++try:
++    from vllm.v1.spec_decode.metrics import SpecDecodingStats
++except ModuleNotFoundError:
++    from vllm.v1.metrics.spec_decode import SpecDecodingStats
+ 
+ from vllm_omni.core.sched.dtps_scheduler import _DEFAULT_DIT_LOAD_THRESHOLD, DTPSScheduler
+ from vllm_omni.core.sched.duplex_stage_work import perf_chunk_from_buffer, set_request_perf_chunk
+@@ -2212,6 +2215,8 @@ class OmniARScheduler(OmniSchedulerMixin, VLLMScheduler):
+                 # missed the wire shape. Only this stamp may force a request
+                 # finish — a bare 2150 is still a segment park for other models.
+                 finish_on_next_stop = _request_finishes_on_next_stop(request)
++                if getattr(request, "sampling_params", None) is not None and 2150 in (getattr(request.sampling_params, "stop_token_ids", None) or ()):
++                    logger.info("[TTS-STOP] req=%s status=%s stop_reason=%r out=%d max_tokens=%s stop_ids=%s last_tok=%s", req_id, request.status, request.stop_reason, int(getattr(request, "num_output_tokens", 0) or 0), request.max_tokens, getattr(request.sampling_params, "stop_token_ids", None), new_token_ids[-3:] if new_token_ids else None)
+                 if finish_on_next_stop:
+                     request.resumable = False
+                 if (
+diff --git a/vllm_omni/core/sched/omni_generation_scheduler.py b/vllm_omni/core/sched/omni_generation_scheduler.py
+index 8d17ee6..5d3d477 100644
+--- a/vllm_omni/core/sched/omni_generation_scheduler.py
++++ b/vllm_omni/core/sched/omni_generation_scheduler.py
+@@ -21,7 +21,10 @@ from vllm.v1.core.sched.utils import remove_all
+ from vllm.v1.engine import EngineCoreEventType, EngineCoreOutput, EngineCoreOutputs
+ from vllm.v1.metrics.perf import PerfStats
+ from vllm.v1.request import Request, RequestStatus, StreamingUpdate
+-from vllm.v1.spec_decode.metrics import SpecDecodingStats
++try:
++    from vllm.v1.spec_decode.metrics import SpecDecodingStats
++except ModuleNotFoundError:
++    from vllm.v1.metrics.spec_decode import SpecDecodingStats
+ 
+ from vllm_omni.core.sched.duplex_stage_work import perf_chunk_from_buffer, set_request_perf_chunk
+ from vllm_omni.core.sched.omni_scheduler_mixin import OmniSchedulerMixin
+diff --git a/vllm_omni/core/sched/omni_scheduler_mixin.py b/vllm_omni/core/sched/omni_scheduler_mixin.py
+index d9a9c48..8218ebe 100644
+--- a/vllm_omni/core/sched/omni_scheduler_mixin.py
++++ b/vllm_omni/core/sched/omni_scheduler_mixin.py
+@@ -31,7 +31,10 @@ from vllm.v1.engine import (
+ from vllm.v1.metrics.perf import PerfStats
+ from vllm.v1.metrics.stats import SchedulerStats
+ from vllm.v1.request import Request, RequestStatus, StreamingUpdate
+-from vllm.v1.spec_decode.metrics import SpecDecodingStats
++try:
++    from vllm.v1.spec_decode.metrics import SpecDecodingStats
++except ModuleNotFoundError:
++    from vllm.v1.metrics.spec_decode import SpecDecodingStats
+ 
+ from vllm_omni.core.sched.duplex_stage_work import DuplexStageWorkRecorder
+ from vllm_omni.core.sched.omni_scheduling_coordinator import (
+diff --git a/vllm_omni/core/sched/output.py b/vllm_omni/core/sched/output.py
+index 5dffdea..f494ba9 100644
+--- a/vllm_omni/core/sched/output.py
++++ b/vllm_omni/core/sched/output.py
+@@ -1,3 +1,4 @@
++from array import array
+ # SPDX-License-Identifier: Apache-2.0
+ # SPDX-FileCopyrightText: Copyright contributors to the vLLM-Omni project
+ 
+@@ -81,7 +82,7 @@ class OmniNewRequestData(NewRequestData):
+             mm_features=request.mm_features,
+             sampling_params=request.sampling_params,
+             pooling_params=request.pooling_params,
+-            block_ids=block_ids,
++            packed_block_ids=tuple(g if isinstance(g, array) else array("i", g) for g in block_ids),
+             num_computed_tokens=request.num_computed_tokens,
+             lora_request=request.lora_request,
+             prompt_embeds=getattr(request, "prompt_embeds", None),
+diff --git a/vllm_omni/diffusion/diffusion_kv/initialization.py b/vllm_omni/diffusion/diffusion_kv/initialization.py
+index e93b1b4..7a22ba5 100644
+--- a/vllm_omni/diffusion/diffusion_kv/initialization.py
++++ b/vllm_omni/diffusion/diffusion_kv/initialization.py
+@@ -9,12 +9,20 @@ import torch
+ from vllm.config import VllmConfig
+ from vllm.v1.core.kv_cache_planning import (
+     get_global_kv_cache_groups,
+-    get_kv_cache_configs,
+-)
+-from vllm.v1.core.kv_cache_utils import (
+-    generate_scheduler_kv_cache_config,
+-    resolve_kv_cache_block_sizes,
+ )
++try:
++    from vllm.v1.core.kv_cache_planning import get_kv_cache_configs
++except ImportError:
++    get_kv_cache_configs = None
++
++try:
++    from vllm.v1.core.kv_cache_utils import (
++        generate_scheduler_kv_cache_config,
++        resolve_kv_cache_block_sizes,
++    )
++except ImportError:
++    generate_scheduler_kv_cache_config = None
++    resolve_kv_cache_block_sizes = None
+ from vllm.v1.kv_cache_interface import KVCacheConfig, KVCacheLayerConfig, KVCacheSpec
+ 
+ from vllm_omni.diffusion.data import OmniDiffusionConfig
+diff --git a/vllm_omni/engine/__init__.py b/vllm_omni/engine/__init__.py
+index d93378e..07b891d 100644
+--- a/vllm_omni/engine/__init__.py
++++ b/vllm_omni/engine/__init__.py
+@@ -9,6 +9,7 @@ from typing import Any, TypeAlias
+ 
+ import msgspec
+ import torch
++from vllm.v1.outputs import LogprobsLists
+ from vllm.v1.engine import (
+     EngineCoreOutput,
+     EngineCoreOutputs,
+@@ -156,6 +157,7 @@ class OmniEngineCoreRequest(EngineCoreRequest):
+ 
+ 
+ class OmniEngineCoreOutput(EngineCoreOutput):
++    new_logprobs: LogprobsLists | None = None
+     # Dedicated channel for multimodal outputs (image/audio/latent).
+     # pooling_output is inherited from EngineCoreOutput as torch.Tensor | None
+     # and retains its original vLLM semantics for pooling/embedding tasks.
+diff --git a/vllm_omni/engine/duplex/session/control.py b/vllm_omni/engine/duplex/session/control.py
+index 51203eb..d9cb4f4 100644
+--- a/vllm_omni/engine/duplex/session/control.py
++++ b/vllm_omni/engine/duplex/session/control.py
+@@ -696,7 +696,18 @@ class SessionControl:
+         # Tool-result admission does not finish an in-flight committed turn.
+         # Its real terminal output owns response closure; the non-resumable
+         # branch of maybe_continue_response is only for listen/final decisions.
+-        if session.capabilities.supports_core_resumable_request:
++        # A plugin whose contract is ``client_response_create`` renders an
++        # accepted result only on the explicit ``response.create`` append:
++        # ``plan_append`` reads ``fish_tool_pending`` for a ``{"type":
++        # "conversation"}`` payload and for nothing else. A native silence-unit
++        # continuation carries ``{"type": "audio", ...}``, so it can never show
++        # the model this result -- it only appends silent audio while the client
++        # is releasing the audio-free tool-only response, and its prepare->commit
++        # window is what races that release into ``duplex append reservation is
++        # stale``. For such a plugin the client owns the continuation.
++        # (Offline audit 2026-12-24; live validation pending with FISH_TOOL_TRACE=1.)
++        continuation_owner = getattr(session.capabilities, "function_call_output_continuation", None)
++        if session.capabilities.supports_core_resumable_request and continuation_owner != "client_response_create":
+             self._ctx.services.spawn(
+                 self._model.maybe_continue_response(
+                     expected_epoch=epoch,
+@@ -705,6 +716,40 @@ class SessionControl:
+                 name="duplex-continue",
+             )
+ 
++    def on_tool_progress(self, item: Mapping[str, object]) -> None:
++        """Attach real worker activity to a registered call, distinct from result content."""
++        call_id = item.get("call_id")
++        state = item.get("state")
++        if not isinstance(call_id, str) or state not in {"executing", "succeeded", "failed", "cancelled"}:
++            self._out.emit_error("invalid_tool_progress", "tool_progress requires call_id and a valid execution state")
++            return
++        call = self._ctx.tool_calls.record(call_id)
++        if call is None:
++            self._out.emit_error("invalid_tool_progress", "tool_progress requires a call exposed by this session")
++            return
++        # A completed call cannot be moved backwards into executing by a late
++        # status report from the client. Pending calls may report any state.
++        if not call.is_pending and state == "executing":
++            return
++        hook = getattr(self._ctx.plugin, "runtime_config_for_tool_progress", None)
++        if not callable(hook):
++            return
++        runtime = hook(
++            self._ctx.session.runtime_config,
++            call_id=call_id,
++            name=call.origin.name or "tool",
++            state=state,
++        )
++        if isinstance(runtime, Mapping):
++            self._ctx.session.replace_runtime_config(runtime)
++        self._out.emit({
++            "type": "tool.progress",
++            "session_id": self._ctx.session.session_id,
++            "call_id": call_id,
++            "name": call.origin.name or "tool",
++            "state": state,
++        })
++
+     def on_function_call_cancel(self, command: CancelFunctionCall) -> None:
+         """End one pending call for the client. Any tool output stays with the client."""
+         reason = (
+@@ -714,6 +759,9 @@ class SessionControl:
+         )
+         rejection = self._ctx.tool_calls.cancel(command.call_id, reason=reason, epoch=self._ctx.session.epoch)
+         if rejection is None:
++            cancel_waiting = getattr(self._ctx.plugin, "cancel_waiting_tool_followups", None)
++            if callable(cancel_waiting):
++                cancel_waiting(self._ctx.session.session_id)
+             return
+         message = (
+             f"function_call.cancel requires a function call this session exposed, got {command.call_id}"
+diff --git a/vllm_omni/engine/duplex/session/model_channel.py b/vllm_omni/engine/duplex/session/model_channel.py
+index 113b8fa..cb680b3 100644
+--- a/vllm_omni/engine/duplex/session/model_channel.py
++++ b/vllm_omni/engine/duplex/session/model_channel.py
+@@ -1281,6 +1281,33 @@ class ModelChannel:
+             return None, False
+         if request_id is not None and session.active_request_id is None:
+             session.bind_request(request_id)
++        # Stage 0 on a persistent resident request is strictly FIFO ordered
++        # behind its in-band `interruption_completed` barrier. When a follow-up
++        # response.create was queued before that barrier landed, the orchestrator
++        # stamped the old turn_id (<= interrupted_through_turn). Advance it to
++        # the current session.turn_id once no interruption is pending.
++        _run = self._ctx.run
++        _inter = _run.interrupted_through_turn
++        if (
++            model_turn_id is not None
++            and not _run.interruption_pending
++            and _inter is not None
++            and _inter[0] == session.epoch
++            and model_turn_id <= _inter[1]
++            and session.turn_id > _inter[1]
++            and session.active_response_id is not None
++            and session.capabilities.supports_core_resumable_request
++            and isinstance(result, dict)
++            and result.get("data_plane_outputs")
++            and getattr(result["data_plane_outputs"][0], "stage_id", None) == 0
++        ):
++            import os as _os
++            if _os.environ.get("FISH_TOOL_TRACE") == "1":
++                logger.info(
++                    "[TOOL_TRACE] ADVANCE_POST_BARRIER_TURN req=%s old_turn=%d new_turn=%d inter=%s",
++                    request_id, model_turn_id, session.turn_id, _inter,
++                )
++            model_turn_id = session.turn_id
+         context = self._runtime_data_plane_context()
+         if isinstance(context, DuplexDataPlaneContext) and model_turn_id is not None:
+             context = replace(context, model_turn_id=model_turn_id)
+@@ -1846,6 +1873,9 @@ class ModelChannel:
+             or (auto_response and session.active_request_id is None)
+         )
+         if isinstance(data_plane_request_id, str) and not active_request_matches and not draining:
++            import os as _os
++            if _os.environ.get("FISH_TOOL_TRACE") == "1" and (model_result.get("tool_call") or model_result.get("end_of_turn")):
++                logger.info("[TOOL_TRACE] MC_DROP req=%s active=%s stream=%s auto=%s tc=%s eot=%s", data_plane_request_id, session.active_request_id, stream_request_id, auto_response, bool(model_result.get("tool_call")), bool(model_result.get("end_of_turn")))
+             return close_reason, emitted_response
+         if isinstance(model_result.get("error_code"), str):
+             self._fail_response_from_model_error(model_result)
+diff --git a/vllm_omni/engine/duplex/session/runner.py b/vllm_omni/engine/duplex/session/runner.py
+index 915052e..483d658 100644
+--- a/vllm_omni/engine/duplex/session/runner.py
++++ b/vllm_omni/engine/duplex/session/runner.py
+@@ -21,6 +21,7 @@ orchestrator loop (the session is never touched from another thread):
+ from __future__ import annotations
+ 
+ import asyncio
++import os
+ import sys
+ import time
+ import uuid
+@@ -1431,6 +1432,15 @@ class DuplexSessionRunner:
+         self._mailbox.put_nowait(_Internal("native_tool_input_tick", {"generation": generation, "failed": failed}))
+ 
+     async def _on_command(self, command: DuplexCommand, *, tool_input_replay: bool = False) -> None:
++        if isinstance(command, CreateResponse) and os.environ.get("FISH_TOOL_TRACE") == "1":
++            logger.info(
++                "[TOOL_TRACE] RESPONSE_CREATE_COMMAND session=%s active_response=%s append_tasks=%d replay=%s payload=%s",
++                self.session.session_id,
++                self.session.active_response_id,
++                len(self.tasks.append_tasks),
++                tool_input_replay,
++                command.payload(),
++            )
+         if not tool_input_replay:
+             if isinstance(command, BufferedAudioItem):
+                 resolved_item = self.tool_input.resolve_item(command)
+@@ -1588,6 +1598,9 @@ class DuplexSessionRunner:
+         elif isinstance(command, GetSessionStats):
+             self._on_get_session_stats(command)
+         elif isinstance(command, CreateItem):
++            if command.item.get("type") == "tool_progress":
++                self.control.on_tool_progress(command.item)
++                return
+             previous_user_items = session.unanswered_user_items()
+             control = resolve_create_item(projector, command)
+             self._emit_events(control.events)
+@@ -3959,6 +3972,31 @@ class DuplexSessionRunner:
+         # times out -- so a create that finds nothing else in flight falls
+         # through to the nothing-to-answer refusals below, which answer it
+         # immediately. Only a turn that still owns the model reaches the
++        # Tool workers finish independently. Do not require a whole batch,
++        # or every other user turn, before one accepted result can be delivered.
++        # A function result may arrive after an audio append is submitted but
++        # before its tail retires. Do not treat that create as a no-op: the
++        # client explicitly asked to continue from this result, not merely from
++        # the older observation. Preserve and dispatch it once the slot is free.
++        if session.capabilities.supports_text_only_turn and self.plugin.has_pending_tool_followup(session.runtime_config):
++            # Per-call history is committed at function-argument completion.
++            # No global tool-turn or outstanding-batch wait is imposed here.
++            if session.active_response_id is None and self.tasks.append_tasks:
++                if os.environ.get("FISH_TOOL_TRACE") == "1":
++                    logger.info("[TOOL_TRACE] WAIT_APPEND_TAIL session=%s", session.session_id)
++                if not await self._wait_for_append_tail():
++                    return
++            if session.active_response_id is None:
++                runtime = session.runtime_config
++                updated = self.plugin.prune_tool_followups(runtime, history_source_ids=session.history_source_ids)
++                if updated is not None:
++                    session.replace_runtime_config(updated)
++                    runtime = updated
++                if self.plugin.has_pending_tool_followup(runtime):
++                    if os.environ.get("FISH_TOOL_TRACE") == "1":
++                        logger.info("[TOOL_TRACE] TOOL_CONTINUATION_DISPATCH session=%s", session.session_id)
++                    await self._start_append({"type": "conversation"}, final=True, precreate_response=True)
++                    return
+         # response_already_active branch.
+         if helpers.response_in_progress(self.session, self.tasks) or self.tasks.append_tasks:
+             if session.active_response_id is None and (
+@@ -4010,6 +4048,8 @@ class DuplexSessionRunner:
+                 session.replace_runtime_config(updated)
+                 runtime = updated
+             if self.plugin.has_pending_tool_followup(runtime):
++                if os.environ.get("FISH_TOOL_TRACE") == "1":
++                    logger.info("[TOOL_TRACE] TOOL_CONTINUATION_DISPATCH session=%s", session.session_id)
+                 await self._start_append({"type": "conversation"}, final=True, precreate_response=True)
+                 return
+         if session.unanswered_user_items():
+diff --git a/vllm_omni/engine/stage_pool.py b/vllm_omni/engine/stage_pool.py
+index da9d593..0609d58 100644
+--- a/vllm_omni/engine/stage_pool.py
++++ b/vllm_omni/engine/stage_pool.py
+@@ -2042,11 +2042,33 @@ class StagePool:
+                 self._stage_payloads[eco.request_id] = eco.stage_payload
+         processor = self.output_processor
+         watermark_failed_request_ids = await self._process_watermark_outputs(raw_outputs.outputs)
++        packed_lp = getattr(raw_outputs, "packed_logprobs", None)
++        if packed_lp is None and any(getattr(eco, "new_logprobs", None) is not None for eco in raw_outputs.outputs):
++            import numpy as _np
++            from vllm.v1.outputs import LogprobsLists as _LogprobsLists
++            _ids, _lps, _ranks, _cu = [], [], [], []
++            _offset = 0
++            for _eco in raw_outputs.outputs:
++                _cu.append(_offset)
++                _nlp = getattr(_eco, "new_logprobs", None)
++                if _nlp is not None:
++                    _ids.append(_nlp.logprob_token_ids)
++                    _lps.append(_nlp.logprobs)
++                    _ranks.append(_nlp.sampled_token_ranks)
++                    _offset += len(_nlp.logprobs)
++            if _lps:
++                packed_lp = _LogprobsLists(
++                    _np.concatenate(_ids, axis=0),
++                    _np.concatenate(_lps, axis=0),
++                    _np.concatenate(_ranks, axis=0),
++                    _cu,
++                )
+         processed = processor.process_outputs(
+             raw_outputs.outputs,
+             raw_outputs.timestamp,
+             iteration_stats,
+             weight_version=raw_outputs.weight_version,
++            packed_logprobs=packed_lp,
+         )
+         if self._watermarkers:
+             self._discard_completed_llm_watermark_state(raw_outputs.outputs, processor.request_states)
+diff --git a/vllm_omni/entrypoints/openai/api_server.py b/vllm_omni/entrypoints/openai/api_server.py
+index 0429cbf..e811715 100644
+--- a/vllm_omni/entrypoints/openai/api_server.py
++++ b/vllm_omni/entrypoints/openai/api_server.py
+@@ -1861,6 +1861,12 @@ async def list_voices(raw_request: Request):
+     """
+     handler = Omnispeech(raw_request)
+     if handler is None:
++        if getattr(raw_request.app.state, "openai_serving_duplex", None) is not None:
++            from vllm_omni.model_executor.models.fish_realtime.duplex.voice_registry import (
++                get_fish_voice_registry,
++            )
++
++            return JSONResponse(content=get_fish_voice_registry().list_voices())
+         return _create_speech_error_json_response(
+             "The model does not support Speech API",
+             err_type="NotFoundError",
+@@ -1941,10 +1947,11 @@ async def upload_voice(
+     raw_request: Request,
+     audio_sample: UploadFile | None = File(None),
+     speaker_embedding: str | None = Form(None),
+-    consent: str = Form(...),
++    consent: str = Form(""),
+     name: str = Form(...),
+     ref_text: str | None = Form(None),
+     speaker_description: str | None = Form(None),
++    overwrite: bool = Form(True),
+ ):
+     """Upload a new voice for voice cloning.
+ 
+@@ -1975,6 +1982,43 @@ async def upload_voice(
+     """
+     handler = Omnispeech(raw_request)
+     if handler is None:
++        if getattr(raw_request.app.state, "openai_serving_duplex", None) is not None:
++            from vllm_omni.model_executor.models.fish_realtime.duplex.voice_registry import (
++                VoiceRegistryError,
++                get_fish_voice_registry,
++            )
++
++            if speaker_embedding is not None:
++                return _create_speech_error_json_response(
++                    "Duplex voice upload accepts 'audio_sample' (not 'speaker_embedding')."
++                )
++            if audio_sample is None:
++                return _create_speech_error_json_response("'audio_sample' is required.")
++            try:
++                raw_bytes = await audio_sample.read()
++                meta = get_fish_voice_registry().save_voice(
++                    name=name,
++                    raw_bytes=raw_bytes,
++                    ref_text=ref_text,
++                    consent=consent,
++                    speaker_description=speaker_description,
++                    mime_type=audio_sample.content_type or audio_sample.filename or "audio/wav",
++                    overwrite=overwrite,
++                )
++                return JSONResponse(content={"success": True, "voice": meta})
++            except VoiceRegistryError as exc:
++                return _create_speech_error_json_response(
++                    str(exc),
++                    err_type="BadRequestError" if exc.status_code == 400 else "ConflictError",
++                    status_code=HTTPStatus(exc.status_code),
++                )
++            except Exception as exc:
++                logger.exception("Failed to upload duplex voice: %s", exc)
++                return _create_speech_error_json_response(
++                    f"Failed to upload voice: {exc}",
++                    err_type="InternalServerError",
++                    status_code=HTTPStatus.INTERNAL_SERVER_ERROR,
++                )
+         return _create_speech_error_json_response(
+             "The model does not support Speech API",
+             err_type="NotFoundError",
+@@ -2035,6 +2079,21 @@ async def delete_voice(name: str, raw_request: Request):
+     """
+     handler = Omnispeech(raw_request)
+     if handler is None:
++        if getattr(raw_request.app.state, "openai_serving_duplex", None) is not None:
++            from vllm_omni.model_executor.models.fish_realtime.duplex.voice_registry import (
++                VoiceRegistryError,
++                get_fish_voice_registry,
++            )
++
++            try:
++                get_fish_voice_registry().delete_voice(name)
++                return JSONResponse(content={"success": True, "message": f"Voice '{name}' deleted successfully"})
++            except VoiceRegistryError as exc:
++                return _create_speech_error_json_response(
++                    str(exc),
++                    err_type="NotFoundError" if exc.status_code == 404 else "ForbiddenError",
++                    status_code=HTTPStatus(exc.status_code),
++                )
+         return _create_speech_error_json_response(
+             "The model does not support Speech API",
+             err_type="NotFoundError",
+diff --git a/vllm_omni/metrics/stat_logger.py b/vllm_omni/metrics/stat_logger.py
+index 4c92e3d..66b1f8a 100644
+--- a/vllm_omni/metrics/stat_logger.py
++++ b/vllm_omni/metrics/stat_logger.py
+@@ -32,7 +32,10 @@ from vllm.config import VllmConfig
+ from vllm.distributed.kv_transfer.kv_connector.v1.metrics import KVConnectorProm, KVConnectorPromMetrics
+ from vllm.v1.metrics.loggers import PrometheusStatLogger
+ from vllm.v1.metrics.perf import PerfMetricsProm
+-from vllm.v1.spec_decode.metrics import SpecDecodingProm
++try:
++    from vllm.v1.spec_decode.metrics import SpecDecodingProm
++except ModuleNotFoundError:
++    from vllm.v1.metrics.spec_decode import SpecDecodingProm
+ 
+ from vllm_omni.metrics import definitions as defs
+ from vllm_omni.outputs import StagePostWarmupMemoryStats
+diff --git a/vllm_omni/model_executor/models/fish_omni/fish_omni_model.py b/vllm_omni/model_executor/models/fish_omni/fish_omni_model.py
+index 72c1e61..2e143e0 100644
+--- a/vllm_omni/model_executor/models/fish_omni/fish_omni_model.py
++++ b/vllm_omni/model_executor/models/fish_omni/fish_omni_model.py
+@@ -229,7 +229,7 @@ class FishOmniForConditionalGeneration(nn.Module, HasInnerState, IsHybrid):
+ 
+             _require_npu_eager_qk_rope(self.model)
+         # Triton tower / GDN kernels build on CUDA and ROCm; Ascend patches the Qwen class itself.
+-        if current_platform.is_cuda_alike():
++        if current_platform.is_cuda():
+             if vllm_config.speculative_config is None:
+                 # vLLM routes GDN decode through the fused-norm packed wrapper by
+                 # default (VLLM_GDN_DECODE_KERNEL=cuda). Without speculative decoding
+diff --git a/vllm_omni/model_executor/models/fish_realtime/atd.py b/vllm_omni/model_executor/models/fish_realtime/atd.py
+index a37d539..482b5a7 100644
+--- a/vllm_omni/model_executor/models/fish_realtime/atd.py
++++ b/vllm_omni/model_executor/models/fish_realtime/atd.py
+@@ -57,7 +57,7 @@ from .processing import (
+ 
+ def _maybe_install_flashinfer_gdn(model: nn.Module, vllm_config: VllmConfig) -> None:
+     """Install FlashInfer in-place GDN prefill on CUDA-alike GPUs when compatible."""
+-    if not current_platform.is_cuda_alike():
++    if not current_platform.is_cuda():
+         return
+     if vllm_config.speculative_config is not None or getattr(vllm_config.cache_config, "enable_prefix_caching", False):
+         return
+diff --git a/vllm_omni/model_executor/models/fish_realtime/duplex/output_router.py b/vllm_omni/model_executor/models/fish_realtime/duplex/output_router.py
+index 8b62b49..dbc3501 100644
+--- a/vllm_omni/model_executor/models/fish_realtime/duplex/output_router.py
++++ b/vllm_omni/model_executor/models/fish_realtime/duplex/output_router.py
+@@ -2,17 +2,24 @@
+ # SPDX-FileCopyrightText: Copyright contributors to the vLLM-Omni project
+ """Streaming output router for Fish Realtime1-Mini-Thinker -> TTS.
+ 
+-Handles three essential realtime voice-agent tasks on incremental Thinker deltas:
++Handles four essential realtime voice-agent tasks on incremental Thinker deltas:
+ 1. Strips ``<think>...</think>`` reasoning blocks completely (never sent to TTS).
+ 2. Holds a short lookahead whenever ``<`` appears outside reasoning so
+    ``<tool_call>...</tool_call>`` blocks are routed to tool execution and never
+    spoken aloud.
+ 3. Emits either raw streamed spoken text deltas (for Qwen3-TTS ``input_stream``
+-   + ``text_lead``) or clause/sentence chunks (for Drama 3 ``sentence_tts``).
++   + ``text_lead``) or bracket-safe clause/sentence chunks (for S2-Pro / Drama 3).
++4. Maintains a per-turn stateful ``[tone]`` lock for ``tts_chunks`` so multi-word
++   inline tags like ``[playful, teasing]`` are never split mid-bracket and active
++   style tags carry forward across clause boundaries until changed or reset,
++   without mutating the client-facing ``spoken_delta`` transcript.
+ """
+ 
+ from __future__ import annotations
+ 
++import os
++import re
++from collections.abc import Collection
+ from dataclasses import dataclass
+ from typing import Literal
+ 
+@@ -23,6 +30,110 @@ _THINK_CLOSE = "</think>"
+ _TOOL_OPEN = "<tool_call>"
+ _TOOL_CLOSE = "</tool_call>"
+ _CLAUSE_PUNCT = frozenset("。！？.!?,，；;:\n")
++_INLINE_TAG_RE = re.compile(r"\[([^\[\]]+)\]")
++_TAG_PART_SPLIT_RE = re.compile(r"[,;/|]+")
++_MAX_UNCLOSED_TAG_CHARS = 80
++_DIRECT_TOOL_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
++
++_RESET_TONE_PHRASES = frozenset(
++    {
++        "neutral",
++        "normal",
++        "plain",
++        "default",
++        "untagged",
++        "reset",
++        "back to normal",
++        "none",
++    }
++)
++_ONESHOT_SFX_PHRASES = frozenset(
++    {
++        "laugh",
++        "laughs",
++        "laughing",
++        "laughter",
++        "chuckle",
++        "chuckles",
++        "chuckling",
++        "giggle",
++        "giggles",
++        "giggling",
++        "snicker",
++        "snickers",
++        "cackle",
++        "cackles",
++        "sigh",
++        "sighs",
++        "sighing",
++        "gasp",
++        "gasps",
++        "gasping",
++        "cough",
++        "coughs",
++        "coughing",
++        "sneeze",
++        "sneezes",
++        "sneezing",
++        "sniff",
++        "sniffs",
++        "sniffing",
++        "snort",
++        "snorts",
++        "yawn",
++        "yawns",
++        "yawning",
++        "sob",
++        "sobs",
++        "sobbing",
++        "weep",
++        "cry",
++        "crying",
++        "groan",
++        "groans",
++        "grunt",
++        "grunts",
++        "moan",
++        "moans",
++        "pant",
++        "pants",
++        "panting",
++        "wheeze",
++        "wheezes",
++        "breath",
++        "breathe",
++        "breathing",
++        "inhale",
++        "exhale",
++        "deep breath",
++        "pause",
++        "short pause",
++        "long pause",
++        "beat",
++        "break",
++        "silence",
++        "clear throat",
++        "clears throat",
++        "throat clear",
++        "hmm",
++        "hm",
++        "uh",
++        "um",
++        "ahem",
++        "tut",
++        "tsk",
++        "shh",
++        "psst",
++        "applause",
++        "clap",
++        "claps",
++        "clapping",
++    }
++)
++
++
++def _normalize_tag_part(part: str) -> str:
++    return " ".join(part.strip().lower().split())
+ 
+ 
+ @dataclass(frozen=True, slots=True)
+@@ -45,14 +156,22 @@ class FishRealtimeOutputRouter:
+         starts_in_think: bool = True,
+         tts_mode: TTSStreamMode = "streamed_text",
+         min_clause_chars: int = 8,
++        direct_tool_names: Collection[str] = (),
+     ) -> None:
+-        self.tts_mode: TTSStreamMode = tts_mode
+-        self.min_clause_chars = max(1, int(min_clause_chars))
++        self.direct_tool_names = {
++            name for name in direct_tool_names
++            if name not in {"think", "tool_call"} and _DIRECT_TOOL_NAME_RE.fullmatch(name)
++        }
++        self.tts_mode: TTSStreamMode = os.environ.get("FISH_TTS_MODE", tts_mode)  # type: ignore[assignment]
++        self.min_clause_chars = max(1, int(os.environ.get("FISH_TTS_MIN_CLAUSE_CHARS", min_clause_chars)))
++        self.tone_state_lock = os.environ.get("FISH_TONE_STATE_LOCK", "1").strip() not in ("0", "false", "False", "no")
+         self._in_think = bool(starts_in_think)
+         self._in_tool = False
+         self._pending = ""
+         self._clause_buf = ""
+         self._tool_buf = ""
++        self._tool_close = _TOOL_CLOSE
++        self._active_tone_tag: str | None = None
+         self.reasoning_full = ""
+         self.spoken_full = ""
+         self.tool_calls_full: list[str] = []
+@@ -63,6 +182,8 @@ class FishRealtimeOutputRouter:
+         self._pending = ""
+         self._clause_buf = ""
+         self._tool_buf = ""
++        self._tool_close = _TOOL_CLOSE
++        self._active_tone_tag = None
+         self.reasoning_full = ""
+         self.spoken_full = ""
+         self.tool_calls_full.clear()
+@@ -80,6 +201,79 @@ class FishRealtimeOutputRouter:
+                     break
+         return max_hold
+ 
++    def _apply_tone_state(self, chunk: str) -> str:
++        """Apply active ``[tone]`` state lock to a TTS clause and update state from its tags.
++
++        - Preserves multi-tone tags verbatim inside the clause.
++        - Prepends the locked tone to clauses that do not start with ``[...]`` so
++          S2-Pro (which sends ``replace_streaming_prompt: True`` per clause) retains
++          the active style across clause 2+.
++        - Updates the locked tone to the last persistent style tag in this clause;
++          ignores one-shot SFX tags (e.g. ``[laugh]``, ``[sigh]``, ``[pause]``) and
++          clears the lock on reset tags (e.g. ``[neutral]``, ``[normal]``).
++        """
++        if not self.tone_state_lock or not chunk:
++            return chunk
++
++        prev_tone = self._active_tone_tag
++        starts_with_tag = chunk.lstrip().startswith("[")
++        out_chunk = f"{prev_tone} {chunk}" if (prev_tone and not starts_with_tag) else chunk
++
++        for match in _INLINE_TAG_RE.finditer(chunk):
++            raw_inner = match.group(1).strip()
++            if not raw_inner:
++                continue
++            parts = [p.strip() for p in _TAG_PART_SPLIT_RE.split(raw_inner) if p.strip()]
++            if not parts:
++                continue
++            if any(_normalize_tag_part(p) in _RESET_TONE_PHRASES for p in parts):
++                self._active_tone_tag = None
++                continue
++            persistent_parts = [p for p in parts if _normalize_tag_part(p) not in _ONESHOT_SFX_PHRASES]
++            if not persistent_parts:
++                # Pure one-shot SFX (e.g. [laugh], [sigh], [pause]): do not overwrite locked tone.
++                continue
++            if len(persistent_parts) == len(parts):
++                self._active_tone_tag = f"[{raw_inner}]"
++            else:
++                # Mixed tag (e.g. [warm, laughing]): persist only the style portion.
++                self._active_tone_tag = f"[{', '.join(persistent_parts)}]"
++
++        return out_chunk
++
++    def _find_clause_cut(self, text: str) -> int:
++        """Find the first safe clause boundary outside ``[...]`` inline tone tags."""
++        in_bracket = False
++        bracket_start = -1
++        spoken_chars = 0
++        for idx, ch in enumerate(text):
++            if ch == "[":
++                if not in_bracket:
++                    in_bracket = True
++                    bracket_start = idx
++                continue
++            if ch == "]":
++                if in_bracket:
++                    in_bracket = False
++                    bracket_start = -1
++                continue
++            if in_bracket:
++                if (idx - bracket_start) <= _MAX_UNCLOSED_TAG_CHARS:
++                    continue
++                # Safety valve: treat runaway unclosed '[' as normal text so TTS never stalls.
++                in_bracket = False
++                bracket_start = -1
++            if ch in _CLAUSE_PUNCT:
++                # Never emit a standalone tag-only chunk mid-stream (require real spoken chars).
++                if spoken_chars > 0 and spoken_chars >= self.min_clause_chars:
++                    return idx + 1
++                continue
++            if not ch.isspace():
++                spoken_chars += 1
++            elif spoken_chars > 0:
++                spoken_chars += 1
++        return -1
++
+     def _drain_clauses(self, spoken_piece: str, *, flush: bool = False) -> list[str]:
+         if not spoken_piece and not flush:
+             return []
+@@ -88,22 +282,18 @@ class FishRealtimeOutputRouter:
+         self._clause_buf += spoken_piece
+         emitted: list[str] = []
+         while self._clause_buf:
+-            cut_idx = -1
+-            for idx, ch in enumerate(self._clause_buf):
+-                if ch in _CLAUSE_PUNCT and (idx + 1) >= self.min_clause_chars:
+-                    cut_idx = idx + 1
+-                    break
++            cut_idx = self._find_clause_cut(self._clause_buf)
+             if cut_idx < 0:
+                 break
+             chunk = self._clause_buf[:cut_idx].strip()
+             self._clause_buf = self._clause_buf[cut_idx:]
+             if chunk:
+-                emitted.append(chunk)
++                emitted.append(self._apply_tone_state(chunk))
+         if flush:
+             rem = self._clause_buf.strip()
+             self._clause_buf = ""
+             if rem:
+-                emitted.append(rem)
++                emitted.append(self._apply_tone_state(rem))
+         return emitted
+ 
+     def feed(
+@@ -137,16 +327,18 @@ class FishRealtimeOutputRouter:
+                     reasoning_parts.append(buf)
+                 buf = ""
+             elif self._in_tool:
+-                idx = buf.find(_TOOL_CLOSE)
++                close_tag = self._tool_close
++                idx = buf.find(close_tag)
+                 if idx >= 0:
+-                    self._tool_buf += buf[: idx + len(_TOOL_CLOSE)]
++                    self._tool_buf += buf[: idx + len(close_tag)]
+                     completed_tools.append(self._tool_buf)
+                     self.tool_calls_full.append(self._tool_buf)
+                     self._tool_buf = ""
++                    self._tool_close = _TOOL_CLOSE
+                     self._in_tool = False
+-                    buf = buf[idx + len(_TOOL_CLOSE) :].lstrip("\n")
++                    buf = buf[idx + len(close_tag) :].lstrip("\n")
+                     continue
+-                hold = 0 if is_final else self._potential_tag_prefix_len(buf, (_TOOL_CLOSE,))
++                hold = 0 if is_final else self._potential_tag_prefix_len(buf, (close_tag,))
+                 if hold > 0:
+                     self._tool_buf += buf[:-hold]
+                     self._pending = buf[-hold:]
+@@ -154,24 +346,30 @@ class FishRealtimeOutputRouter:
+                     self._tool_buf += buf
+                 buf = ""
+             else:
+-                # Spoken mode: watch for <think> or <tool_call> opening tags.
+-                idx_tool = buf.find(_TOOL_OPEN)
++                # Direct tags such as <web_search> are accepted only when the
++                # session explicitly declares that tool. Unknown markup stays speech.
++                openings = [(buf.find(_TOOL_OPEN), _TOOL_OPEN, "native")]
++                openings += [(buf.find(f"<{name}>"), f"<{name}>", name) for name in self.direct_tool_names]
+                 idx_think = buf.find(_THINK_OPEN)
+-                candidates = [(i, tag) for i, tag in ((idx_tool, _TOOL_OPEN), (idx_think, _THINK_OPEN)) if i >= 0]
++                candidates = [(i, tag, kind) for i, tag, kind in openings if i >= 0]
++                if idx_think >= 0:
++                    candidates.append((idx_think, _THINK_OPEN, "think"))
+                 if candidates:
+-                    first_idx, first_tag = min(candidates, key=lambda x: x[0])
++                    first_idx, first_tag, kind = min(candidates, key=lambda x: x[0])
+                     if first_idx > 0:
+                         spoken_parts.append(buf[:first_idx])
+-                    if first_tag == _TOOL_OPEN:
+-                        self._in_tool = True
+-                        self._tool_buf = _TOOL_OPEN
+-                        buf = buf[first_idx + len(_TOOL_OPEN) :]
+-                    else:
++                    if kind == "think":
+                         self._in_think = True
+                         buf = buf[first_idx + len(_THINK_OPEN) :]
++                    else:
++                        self._in_tool = True
++                        self._tool_close = _TOOL_CLOSE if kind == "native" else f"</{kind}>"
++                        self._tool_buf = first_tag
++                        buf = buf[first_idx + len(first_tag) :]
+                     continue
+ 
+-                hold = 0 if is_final else self._potential_tag_prefix_len(buf, (_TOOL_OPEN, _THINK_OPEN))
++                tool_open_tags = tuple(tag for _, tag, _ in openings)
++                hold = 0 if is_final else self._potential_tag_prefix_len(buf, tool_open_tags + (_THINK_OPEN,))
+                 if hold > 0:
+                     spoken_parts.append(buf[:-hold])
+                     self._pending = buf[-hold:]
+@@ -201,7 +399,7 @@ class FishRealtimeOutputRouter:
+         """Render the ``<think>``-stripped assistant turn for ``C_turn`` background prefill.
+ 
+         Matches ``chat_template.jinja``'s historical assistant turn format verbatim:
+-        ``<|im_start|>assistant\\n{spoken_text}<|im_end|>\\n``.
++        ``<|im_start|>assistant\n{spoken_text}<|im_end|>\n``.
+         """
+         return f"<|im_start|>assistant\n{spoken_text.strip()}<|im_end|>\n"
+ 
+diff --git a/vllm_omni/model_executor/models/fish_realtime/duplex/plugin.py b/vllm_omni/model_executor/models/fish_realtime/duplex/plugin.py
+index f5d9d39..ac24ddf 100644
+--- a/vllm_omni/model_executor/models/fish_realtime/duplex/plugin.py
++++ b/vllm_omni/model_executor/models/fish_realtime/duplex/plugin.py
+@@ -13,6 +13,10 @@ Connects:
+ 
+ from __future__ import annotations
+ 
++import os
++import time
++import uuid
++
+ import asyncio
+ import json
+ import logging
+@@ -83,6 +87,123 @@ from .turn_controller import FishAtdTurnController
+ 
+ _XML_FUNC_RE = re.compile(r"<function=([^>\s]+)>([\s\S]*?)</function>")
+ _XML_PARAM_RE = re.compile(r"<parameter=([^>\s]+)>([\s\S]*?)</parameter>")
++_DIRECT_TOOL_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
++_DIRECT_TOOL_RE = re.compile(r"<([A-Za-z_][A-Za-z0-9_]*)>([\s\S]*?)</\1>")
++_DIRECT_PARAM_RE = re.compile(r"(?:^|\s)([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(\"(?:[^\"\\]|\\.)*\"|'[^']*'|[^\s]+)")
++
++
++def _configured_tool_names(config: object) -> set[str]:
++    """Collect only declared function names from either session config form."""
++    names: set[str] = set()
++
++    def visit(node: object) -> None:
++        if isinstance(node, (list, tuple)):
++            for child in node:
++                visit(child)
++            return
++        if not isinstance(node, Mapping):
++            return
++        for key in ("tools", "realtime_tools", "function", "extra_body"):
++            child = node.get(key)
++            if child is not None:
++                visit(child)
++        name = node.get("name")
++        if isinstance(name, str) and _DIRECT_TOOL_NAME_RE.fullmatch(name) and name not in {"think", "tool_call"}:
++            names.add(name)
++
++    if isinstance(config, Mapping):
++        visit(config)
++    else:
++        visit(getattr(config, "tools", None))
++        extra = getattr(config, "extra_body", None)
++        if isinstance(extra, Mapping):
++            visit(extra.get("realtime_tools"))
++    return names
++
++
++def _parse_direct_tool_arguments(body: str) -> dict[str, object]:
++    """Decode ``query=\"...\"`` direct-tag arguments, not arbitrary model prose."""
++    stripped = body.strip()
++    if not stripped:
++        return {}
++    if stripped.startswith("{"):
++        decoded = json.loads(stripped)
++        if isinstance(decoded, dict):
++            return decoded
++    arguments: dict[str, object] = {}
++    for match in _DIRECT_PARAM_RE.finditer(stripped):
++        raw_value = match.group(2)
++        try:
++            value: object = json.loads(raw_value)
++        except (json.JSONDecodeError, ValueError):
++            value = raw_value.removeprefix("'").removesuffix("'")
++        arguments[match.group(1)] = value
++    return arguments
++
++
++def _extract_history_message_text(message: Mapping[str, object]) -> str:
++    content = message.get("content")
++    if isinstance(content, str):
++        return content.strip()
++    if isinstance(content, list):
++        parts: list[str] = []
++        for part in content:
++            if isinstance(part, Mapping):
++                ptype = str(part.get("type") or "")
++                if ptype in ("text", "input_text") and isinstance(part.get("text"), str):
++                    t = part["text"].strip()
++                    if t:
++                        parts.append(t)
++            elif isinstance(part, str) and part.strip():
++                parts.append(part.strip())
++        return "\n".join(parts)
++    return ""
++
++
++def _format_tools_system_prompt(instructions: str, tools: object, *, tool_choice: object = None) -> str:
++    """Format ``session.tools`` + ``instructions`` matching ``chat_template.jinja:47-60`` verbatim."""
++    inst = (instructions or "").strip()
++    if tool_choice == "none" or not isinstance(tools, list) or not tools:
++        return inst
++    lines = [
++        "# Tools",
++        "",
++        "You have access to the following functions:",
++        "",
++        "<tools>",
++    ]
++    for tool in tools:
++        lines.append(json.dumps(tool, ensure_ascii=False))
++    lines.extend(
++        [
++            "</tools>",
++            "",
++            "If you choose to call a function ONLY reply in the following format with NO suffix:",
++            "",
++            "<tool_call>",
++            "<function=example_function_name>",
++            "<parameter=example_parameter_1>",
++            "value_1",
++            "</parameter>",
++            "<parameter=example_parameter_2>",
++            "This is the value for the second parameter",
++            "that can span",
++            "multiple lines",
++            "</parameter>",
++            "</function>",
++            "</tool_call>",
++            "",
++            "<IMPORTANT>",
++            "Reminder:",
++            "- Function calls MUST follow the specified format: an inner <function=...></function> block must be nested within <tool_call></tool_call> XML tags",
++            "- Required parameters MUST be specified",
++            "- You may provide optional reasoning for your function call in natural language BEFORE the function call, but NOT after",
++            "- If there is no function call available, answer the question like normal with your current knowledge and do not tell the user about function calls",
++            "</IMPORTANT>",
++        ]
++    )
++    tools_block = "\n".join(lines)
++    return f"{tools_block}\n\n{inst}" if inst else tools_block
+ logger = logging.getLogger(__name__)
+ 
+ 
+@@ -148,6 +269,7 @@ class FishRealtimeDuplexSession:
+         self.block_samples = int(block_samples)
+         self.lookback = LookbackPcmRingBuffer(sample_rate=sample_rate, capacity_ms=lookback_ms)
+         self.eager_gate = EagerDraftGate()
++        self.starts_in_think: bool = True
+         self.output_router = FishRealtimeOutputRouter(starts_in_think=True, tts_mode=tts_mode)
+ 
+         self.turn_state: DuplexTurnState = DuplexTurnState.IDLE
+@@ -156,15 +278,37 @@ class FishRealtimeDuplexSession:
+         self._encoder_cursor: int = 0
+         self._user_pcm_buf: np.ndarray = np.zeros(0, dtype=np.float32)
+         self._eager_pending_pcm: list[np.ndarray] = []
++        self._held_tool_call: str | None = None
++        self._last_tool_call_xml: str | None = None
+         self._generated_audio_ms: float = 0.0
+         self._audio_turn_complete: bool = False
+         self._has_floor_checkpoint: bool = False
+         self._draft_counter: int = 0
++        self._lat_trace: bool = os.environ.get("FISH_LAT_TRACE", "0") == "1"
++        self._lat_t_eager: float | None = None
++        self._lat_t_raw: float | None = None
++        self._lat_t_spoken: float | None = None
++        self._lat_t_audio: float | None = None
++        self._eager_dynamic_hold: bool = os.environ.get("FISH_EAGER_DYNAMIC_HOLD", "0") == "1"
++        self._eager_short_turn_s: float = max(0.0, float(os.environ.get("FISH_EAGER_SHORT_TURN_S", "1.2")))
++        self._eager_extra_chunks: int = max(0, int(os.environ.get("FISH_EAGER_EXTRA_CHUNKS", "1")))
++        self._eager_resumes_in_turn: int = 0
+ 
+     def _reset_playback_marks(self) -> None:
+         self._generated_audio_ms = 0.0
+         self._audio_turn_complete = False
+ 
++    def _set_dynamic_extra(self, extra: int) -> None:
++        fn = getattr(self.turn_controller, "set_dynamic_confirm_extra_chunks", None)
++        if callable(fn):
++            fn(extra)
++
++    def _current_turn_duration_s(self) -> float:
++        committed_blocks = self._encoder_cursor / 13.0
++        return committed_blocks * (self.block_samples / float(self.sample_rate)) + (
++            self._user_pcm_buf.size / float(self.sample_rate)
++        )
++
+     def mark_audio_turn_complete(self) -> None:
+         self._audio_turn_complete = True
+ 
+@@ -303,8 +447,10 @@ class FishRealtimeDuplexSession:
+                 # (without emitting EV_TAKEN) and later close with EAGER_END/TURN_END.
+                 # Transition IDLE -> USER_SPEAKING and recover onset lookback audio.
+                 self._eager_pending_pcm.clear()
++                self._eager_resumes_in_turn = 0
++                self._set_dynamic_extra(0)
+                 self._reset_playback_marks()
+-                self.output_router.reset(starts_in_think=True)
++                self.output_router.reset(starts_in_think=self.starts_in_think)
+                 self.turn_state = DuplexTurnState.USER_SPEAKING
+                 self._encoder_cursor = 0
+                 self._has_floor_checkpoint = False
+@@ -329,8 +475,11 @@ class FishRealtimeDuplexSession:
+                 self.epoch += 1
+                 self.eager_gate.discard()
+                 self._eager_pending_pcm.clear()
++                self._eager_resumes_in_turn = 0
++                self._set_dynamic_extra(0)
++                self._held_tool_call = None
+                 self._reset_playback_marks()
+-                self.output_router.reset(starts_in_think=True)
++                self.output_router.reset(starts_in_think=self.starts_in_think)
+                 self.assistant_playing = False
+                 self.turn_state = DuplexTurnState.USER_SPEAKING
+                 self._encoder_cursor = 0
+@@ -364,7 +513,7 @@ class FishRealtimeDuplexSession:
+                 if self.turn_state == DuplexTurnState.IDLE and not self.assistant_playing:
+                     # Ultra-short utterance where ATD jumped straight from BG_SPEAK/IDLE to EAGER_END.
+                     self._reset_playback_marks()
+-                    self.output_router.reset(starts_in_think=True)
++                    self.output_router.reset(starts_in_think=self.starts_in_think)
+                     self.turn_state = DuplexTurnState.USER_SPEAKING
+                     self._encoder_cursor = 0
+                     self._has_floor_checkpoint = False
+@@ -385,9 +534,34 @@ class FishRealtimeDuplexSession:
+                     draft_id = f"draft-{self.epoch}-{self._draft_counter}"
+                     self.eager_gate.start_draft(draft_id=draft_id, epoch=self.epoch)
+                     self._eager_pending_pcm.clear()
++                    self._held_tool_call = None
+                     self._reset_playback_marks()
+-                    self.output_router.reset(starts_in_think=True)
++                    self.output_router.reset(starts_in_think=self.starts_in_think)
+                     self.turn_state = DuplexTurnState.EAGER_DRAFTING
++                    _turn_s = self._current_turn_duration_s()
++                    _dyn_extra = 0
++                    _dyn_reason = "normal"
++                    if self._eager_dynamic_hold:
++                        if self._eager_resumes_in_turn >= 1:
++                            _dyn_extra = self._eager_extra_chunks
++                            _dyn_reason = "hesitation_resume"
++                        elif _turn_s < self._eager_short_turn_s:
++                            _dyn_extra = self._eager_extra_chunks
++                            _dyn_reason = "short_turn"
++                    self._set_dynamic_extra(_dyn_extra)
++                    if self._lat_trace:
++                        self._lat_t_eager = time.monotonic()
++                        self._lat_t_raw = self._lat_t_spoken = self._lat_t_audio = None
++                        logger.info(
++                            "[LAT] EAGER_END draft=%s epoch=%d tail_s=%.3f turn_s=%.3f resumes=%d dyn_extra=%d reason=%s",
++                            draft_id,
++                            self.epoch,
++                            self._user_pcm_buf.size / float(self.sample_rate),
++                            _turn_s,
++                            self._eager_resumes_in_turn,
++                            _dyn_extra,
++                            _dyn_reason,
++                        )
+                     tail_pcm = self._user_pcm_buf.copy()
+                     actions.append(
+                         FishRealtimeDuplexAction(
+@@ -408,9 +582,12 @@ class FishRealtimeDuplexSession:
+             # 4. User resumed during eager draft -> silently discard gate & roll back Thinker to C_floor.
+             if ev == TurnControllerEvent.RESUMED:
+                 if self.turn_state == DuplexTurnState.EAGER_DRAFTING:
++                    self._eager_resumes_in_turn += 1
++                    self._set_dynamic_extra(0)
+                     dropped = self.eager_gate.discard()
++                    self._held_tool_call = None
+                     self._reset_playback_marks()
+-                    self.output_router.reset(starts_in_think=True)
++                    self.output_router.reset(starts_in_think=self.starts_in_think)
+                     self.turn_state = DuplexTurnState.USER_SPEAKING
+                     rollback_directives: dict[str, Any] = {
+                         CHECKPOINT_PAUSE_AND_PARK_KEY: True,
+@@ -439,11 +616,25 @@ class FishRealtimeDuplexSession:
+             # 5. Confirmed turn end -> promote eager draft immediately OR commit final tail & save C_turn.
+             if ev == TurnControllerEvent.TURN_END:
+                 self._eager_pending_pcm.clear()
++                self._eager_resumes_in_turn = 0
++                self._set_dynamic_extra(0)
+                 if self.turn_state == DuplexTurnState.EAGER_DRAFTING and self.eager_gate.is_holding:
++                    if self._lat_trace and self._lat_t_eager is not None:
++                        _now = time.monotonic()
++                        _te = self._lat_t_eager
++                        _r = (self._lat_t_raw - _te)*1000 if self._lat_t_raw else -1
++                        _s = (self._lat_t_spoken - _te)*1000 if self._lat_t_spoken else -1
++                        _a = (self._lat_t_audio - _te)*1000 if self._lat_t_audio else -1
++                        _p = (_now - _te)*1000
++                        _hold = (_now - self._lat_t_audio)*1000 if self._lat_t_audio else -1
++                        logger.info("[LAT] PROMOTE since_eager: raw_tok=%.0fms first_spoken=%.0fms first_audio=%.0fms promote=%.0fms | GATE_HOLD=%.0fms | held_audio_ms=%.0f", _r, _s, _a, _p, _hold, self._generated_audio_ms)
+                     release = self.eager_gate.promote()
++                    held_tc = self._held_tool_call
++                    self._held_tool_call = None
+                     self.turn_state = DuplexTurnState.ASSISTANT_GENERATING
+                     tail_pcm = self._user_pcm_buf.copy()
+                     self._user_pcm_buf = np.zeros(0, dtype=np.float32)
++                    promote_meta = {"tool_call": held_tc} if held_tc else {}
+                     actions.append(
+                         FishRealtimeDuplexAction(
+                             kind="promote_eager_draft",
+@@ -451,6 +642,7 @@ class FishRealtimeDuplexSession:
+                             pcm=tail_pcm,
+                             advance_encoder_cache=True,
+                             promoted_release=release,
++                            metadata=promote_meta,
+                         )
+                     )
+                     if release.is_complete:
+@@ -462,7 +654,7 @@ class FishRealtimeDuplexSession:
+                     if self.turn_state == DuplexTurnState.IDLE:
+                         self._user_pcm_buf = self.lookback.slice_lookback(out.onset_lookback_ms or 640).copy()
+                     self._reset_playback_marks()
+-                    self.output_router.reset(starts_in_think=True)
++                    self.output_router.reset(starts_in_think=self.starts_in_think)
+                     self.turn_state = DuplexTurnState.ASSISTANT_GENERATING
+                     tail_pcm = self._user_pcm_buf.copy()
+                     self._user_pcm_buf = np.zeros(0, dtype=np.float32)
+@@ -491,15 +683,26 @@ class FishRealtimeDuplexSession:
+         the caller must NOT emit text/TTS audio to the client yet; it will flush
+         atomically on ``promote_eager_draft``.
+         """
++        if self._lat_trace and text_delta and self._lat_t_eager is not None and self._lat_t_raw is None:
++            self._lat_t_raw = time.monotonic()
++            logger.info("[LAT] FIRST_RAW_TOK +%.0fms delta=%r", (self._lat_t_raw - self._lat_t_eager)*1000, text_delta[:24])
+         routed = self.output_router.feed(
+             text_delta,
+             is_final=is_final,
+         )
++        if self._lat_trace and routed.spoken_delta and self._lat_t_eager is not None and self._lat_t_spoken is None:
++            self._lat_t_spoken = time.monotonic()
++            logger.info("[LAT] FIRST_SPOKEN  +%.0fms (after_think=%.0fms) spoken=%r", (self._lat_t_spoken - self._lat_t_eager)*1000, (self._lat_t_spoken - (self._lat_t_raw or self._lat_t_spoken))*1000, routed.spoken_delta[:24])
+         held = False
++        if routed.tool_calls:
++            self._last_tool_call_xml = routed.tool_calls[-1]
+         if self.eager_gate.is_holding:
+             held = True
+             if routed.spoken_delta:
+                 self.eager_gate.push_text(routed.spoken_delta)
++            if routed.tool_calls:
++                self._held_tool_call = routed.tool_calls[-1]
++                self._last_tool_call_xml = routed.tool_calls[-1]
+             if token_ids:
+                 self.eager_gate.push_tokens(token_ids)
+         return routed, held
+@@ -509,26 +712,43 @@ class FishRealtimeDuplexSession:
+         if pcm_bytes and sample_rate_hz > 0:
+             num_samples = len(pcm_bytes) // 2
+             self._generated_audio_ms += num_samples * 1000.0 / float(sample_rate_hz)
++        if self._lat_trace and pcm_bytes and self._lat_t_eager is not None and self._lat_t_audio is None:
++            self._lat_t_audio = time.monotonic()
++            logger.info("[LAT] FIRST_AUDIO   +%.0fms (after_spoken=%.0fms) bytes=%d", (self._lat_t_audio - self._lat_t_eager)*1000, (self._lat_t_audio - (self._lat_t_spoken or self._lat_t_audio))*1000, len(pcm_bytes))
+         return self.eager_gate.push_audio(pcm_bytes, sample_rate_hz=sample_rate_hz)
+ 
+     def on_assistant_turn_complete(self) -> FishRealtimeDuplexAction:
+         """Emit background ``C_turn`` rollback + clean ``<think>``-stripped assistant prefill."""
+         spoken = self.output_router.spoken_full
++        tc_xml = self._last_tool_call_xml
++        self._last_tool_call_xml = None
++        clean_turn_text = spoken
++        if tc_xml:
++            clean_turn_text = f"{spoken.strip()}\n\n{tc_xml}" if spoken.strip() else tc_xml
++        if os.environ.get("FISH_TOOL_TRACE") == "1":
++            logger.info(
++                "[TOOL_TRACE] C_TURN_CREATED history=%r restore=%r xml_present=%s",
++                clean_turn_text[:384],
++                CHECKPOINT_RESTORE_TAG_KEY,
++                bool(tc_xml),
++            )
+         self.eager_gate.finish()
++        self._held_tool_call = None
+         # Keep _generated_audio_ms / _audio_turn_complete / output_router.spoken_full
+         # intact until the next user turn starts so post-completion barge-in during
+         # client audio playback can accurately truncate Y_played via playback.ack.
+         self.assistant_playing = False
+         self.turn_state = DuplexTurnState.IDLE
+         self._has_floor_checkpoint = False
+-        return FishRealtimeDuplexAction(
++        action = FishRealtimeDuplexAction(
+             kind="strip_think_history",
+             epoch=self.epoch,
+             checkpoint_directives={
+                 CHECKPOINT_RESTORE_TAG_KEY: "turn",
+             },
+-            history_text=self.output_router.format_clean_assistant_history_turn(spoken),
++            history_text=self.output_router.format_clean_assistant_history_turn(clean_turn_text),
+         )
++        return action
+ 
+ 
+ class _FishRealtimePcmReservation(PcmAppendReservation):
+@@ -851,7 +1071,7 @@ class FishRealtimeSessionState(DefaultDuplexModelSessionState):
+         # Control-plane ATD sidecar bookkeeping (epoch-independent).
+         self.turn_controller_request_id: str | None = None
+         self.turn_controller_submitted: bool = False
+-        self.atd_timeout_s: float = max(0.05, float(atd_timeout_s))
++        self.atd_timeout_s: float = max(0.05, float(os.environ.get("FISH_ATD_TIMEOUT_S", atd_timeout_s)))
+         self._atd_reset_generation: int = 0
+         self._atd_close_pending = False
+         self._atd_chunk_seq: int = 0
+@@ -866,11 +1086,37 @@ class FishRealtimeSessionState(DefaultDuplexModelSessionState):
+         self._active_stage_port: DuplexStagePort | None = None
+         self._active_session: Any | None = None
+         self._pending_post_turn_actions: list[FishRealtimeDuplexAction] = []
++        self._tool_history_version = 0
++        self._tool_history_changed = asyncio.Event()
++        self._tool_followup_cancel_futures: set[asyncio.Future[None]] = set()
+         self._system_prompt_sent: bool = False
+         self._user_turn_open: bool = False
+         self._pending_encoder_reset = False
+         self._audio_start_open = False
+ 
++    def commit_parsed_tool_history(self, tool_xml: str) -> None:
++        """Anchor a completed tool call independently of slow client execution.
++
++        The function item may have completed its argument stream long before the
++        optional audio stage settles. Queue that exact history now; user audio
++        and later tool-result delivery have separate ownership and timing.
++        """
++        if not tool_xml or any(action.metadata.get("tool_call_xml") == tool_xml for action in self._pending_post_turn_actions):
++            return
++        spoken = self.coordinator.output_router.spoken_full.strip()
++        content = f"{spoken}\n\n{tool_xml}" if spoken else tool_xml
++        self._pending_post_turn_actions.append(
++            FishRealtimeDuplexAction(
++                kind="strip_think_history",
++                epoch=self.coordinator.epoch,
++                checkpoint_directives={CHECKPOINT_RESTORE_TAG_KEY: "turn"},
++                metadata={"tool_call_xml": tool_xml},
++                history_text=self.coordinator.output_router.format_clean_assistant_history_turn(content),
++            )
++        )
++        self._tool_history_version += 1
++        self._tool_history_changed.set()
++
+     def _cancel_inflight_atd(self, req_id: str | None) -> None:
+         if not req_id:
+             return
+@@ -1047,23 +1293,25 @@ class FishRealtimeDataPlane(DuplexDataPlane):
+         self._segment_queue: dict[str, deque[str]] = {}
+         self._downstream_suppressed: set[str] = set()
+         self._session_states: dict[str, FishRealtimeSessionState] = {}
+-        self._pending_promoted_releases: dict[str, list[EagerDraftRelease]] = {}
++        self._pending_promoted_releases: dict[str, list[tuple[EagerDraftRelease, str | None]]] = {}
+         self.thinker_stage_id: int = 0
+         self.audio_stage_id: int = 3
+         self.default_audio_sample_rate_hz: int = 44100
++        self._starts_in_think_by_req: dict[str, bool] = {}
+ 
+     def bind_session_state(self, session_id: str, state: FishRealtimeSessionState) -> None:
+         self._session_states[session_id] = state
+ 
+-    def queue_promoted_release(self, session_id: str, release: EagerDraftRelease) -> None:
+-        self._pending_promoted_releases.setdefault(session_id, []).append(release)
++    def queue_promoted_release(self, session_id: str, release: EagerDraftRelease, tool_call: str | None = None) -> None:
++        self._pending_promoted_releases.setdefault(session_id, []).append((release, tool_call))
+ 
+     def begin_request(self, request_id: str) -> None:
+         # ModelChannel calls begin_request() on EVERY accepted append of a resumable
+         # request. Preserve cumulative text/audio cursors across appends; only
+         # close_stream() / close_session() tears down per-request cursor state.
+         self._terminal.discard(request_id)
+-        self._routers.setdefault(request_id, FishRealtimeOutputRouter(starts_in_think=True))
++        _sit = self._starts_in_think_by_req.get(request_id, True)
++        self._routers.setdefault(request_id, FishRealtimeOutputRouter(starts_in_think=_sit))
+         self._seen_raw_len.setdefault(request_id, 0)
+         self._seen_audio_samples.setdefault(request_id, 0)
+ 
+@@ -1102,12 +1350,13 @@ class FishRealtimeDataPlane(DuplexDataPlane):
+ 
+     def reset_turn_parsers(self, request_id: str) -> None:
+         """Reset per-turn output/partial-clause parsers on rollback or cancel while preserving cumulative cursors."""
++        _sit = self._starts_in_think_by_req.get(request_id, True)
+         router = self._routers.get(request_id)
+         if router is not None:
+-            router.reset(starts_in_think=True)
++            router.reset(starts_in_think=_sit)
+         partial_router = self._partial_routers.get(request_id)
+         if partial_router is not None:
+-            partial_router.reset(starts_in_think=True)
++            partial_router.reset(starts_in_think=_sit)
+         self._partial_emits[request_id] = 0
+         self._seen_audio_samples.pop(request_id, None)
+ 
+@@ -1121,6 +1370,7 @@ class FishRealtimeDataPlane(DuplexDataPlane):
+         self._seen_audio_samples.pop(request_id, None)
+         self._segment_queue.pop(request_id, None)
+         self._downstream_suppressed.discard(request_id)
++        self._starts_in_think_by_req.pop(request_id, None)
+ 
+     def close_session(self, session_id: str, *, active_request_id: str | None = None) -> None:
+         if active_request_id:
+@@ -1186,6 +1436,7 @@ class FishRealtimeDataPlane(DuplexDataPlane):
+         response_format: str = "pcm",
+         speed: float | None = None,
+         modalities: Iterable[object] = ("text", "audio"),
++        tool_call: str | None = None,
+     ) -> dict[str, object] | None:
+         """Convert a promoted ``EagerDraftRelease`` into a standard ``ModelChannel`` event."""
+         norm_fmt = self._normalize_audio_format(response_format)
+@@ -1199,8 +1450,9 @@ class FishRealtimeDataPlane(DuplexDataPlane):
+             pcm_f32 = np.frombuffer(raw_pcm16, dtype=np.int16).astype(np.float32) / 32768.0
+             dur_ms = pcm_f32.size * 1000.0 / float(sr)
+             joined_audio_b64 = self._encode_audio(pcm_f32, sr, norm_fmt, speed) or "" if pcm_f32.size > 0 else ""
+-        if not joined_text and not joined_audio_b64 and not release.is_complete:
++        if not joined_text and not joined_audio_b64 and not tool_call and not release.is_complete:
+             return None
++        effective_eot = bool(release.is_complete or tool_call)
+         return self._build_channel_event(
+             request_id=request_id,
+             model_turn_id=model_turn_id,
+@@ -1209,10 +1461,11 @@ class FishRealtimeDataPlane(DuplexDataPlane):
+             audio_format=norm_fmt,
+             audio_duration_ms=dur_ms,
+             sample_rate_hz=sr,
+-            end_of_turn=bool(release.is_complete),
++            end_of_turn=effective_eot,
+             audio_complete=bool(release.is_complete and "audio" in set(mods)),
+             modalities=mods,
+-            model_context_text=joined_text if (release.is_complete and joined_text) else None,
++            tool_call=tool_call,
++            model_context_text=joined_text if (effective_eot and joined_text) else None,
+         )
+ 
+     @staticmethod
+@@ -1328,7 +1581,7 @@ class FishRealtimeDataPlane(DuplexDataPlane):
+ 
+                 # Flush any EagerDraftGate release promoted for this session before live deltas.
+                 if session_id is not None and session_id in self._pending_promoted_releases:
+-                    for rel in self._pending_promoted_releases.pop(session_id):
++                    for rel, rel_tc in self._pending_promoted_releases.pop(session_id):
+                         promoted_ev = self.build_promoted_release_event(
+                             rel,
+                             request_id=rid,
+@@ -1336,6 +1589,7 @@ class FishRealtimeDataPlane(DuplexDataPlane):
+                             response_format=response_format,
+                             speed=speed,
+                             modalities=modalities,
++                            tool_call=rel_tc,
+                         )
+                         if promoted_ev is not None:
+                             events.append(promoted_ev)
+@@ -1386,7 +1640,7 @@ class FishRealtimeDataPlane(DuplexDataPlane):
+                     continue
+ 
+                 emitted_text = ""
+-                tool_call_xml: str | None = None
++                tool_call_xml: list[str] = []
+                 model_context_text: str | None = None
+                 held_by_gate = False
+ 
+@@ -1394,6 +1648,8 @@ class FishRealtimeDataPlane(DuplexDataPlane):
+                     raw_text = str(getattr(completion, "text", "") or getattr(output, "text", "") or "")
+                     head_kind = self._peek_segment_kind(rid)
+                     if is_prefill_only_decision or head_kind in ("prefill", "interruption"):
++                        if os.environ.get("FISH_TOOL_TRACE") == "1" and len(raw_text) > self._seen_raw_len.get(rid, 0):
++                            logger.info("[TOOL_TRACE] PROJ_SKIP req=%s po=%s head=%s fin=%s raw=%d seen=%d", rid, is_prefill_only_decision, head_kind, finished, len(raw_text), self._seen_raw_len.get(rid, 0))
+                         # Track the exact raw_text length (supports both cumulative growth
+                         # and post-checkpoint-restore length reset) without leaking dummy tokens.
+                         self._seen_raw_len[rid] = len(raw_text)
+@@ -1415,22 +1671,27 @@ class FishRealtimeDataPlane(DuplexDataPlane):
+                             token_ids=token_ids,
+                             is_final=thinker_finished,
+                         )
++                        for parsed_tool_xml in routed.tool_calls:
++                            state.commit_parsed_tool_history(parsed_tool_xml)
+                         spoken_full = state.coordinator.output_router.spoken_full
+                     else:
+-                        router = self._routers.setdefault(rid, FishRealtimeOutputRouter(starts_in_think=True))
++                        _sit = self._starts_in_think_by_req.get(rid, True)
++                        router = self._routers.setdefault(rid, FishRealtimeOutputRouter(starts_in_think=_sit))
+                         routed = router.feed(
+                             delta,
+                             is_final=thinker_finished,
+                         )
+                         spoken_full = router.spoken_full
+                         if thinker_finished:
+-                            router.reset(starts_in_think=True)
++                            router.reset(starts_in_think=_sit)
+                     if not held_by_gate:
+                         emitted_text = routed.spoken_delta
+                         if routed.tool_calls:
+-                            tool_call_xml = routed.tool_calls[-1]
++                            tool_call_xml.extend(routed.tool_calls)
+                         if thinker_finished and spoken_full:
+                             model_context_text = spoken_full
++                        if os.environ.get("FISH_TOOL_TRACE") == "1" and (routed.tool_calls or thinker_finished):
++                            logger.info("[TOOL_TRACE] PROJ_FEED req=%s fin=%s clean=%s held=%s sp=%d tcs=%d", rid, finished, is_clean_stop, held_by_gate, len(routed.spoken_delta), len(routed.tool_calls))
+ 
+                 encoded_audio = ""
+                 audio_duration_ms = 0.0
+@@ -1463,8 +1724,35 @@ class FishRealtimeDataPlane(DuplexDataPlane):
+                             )
+ 
+                 is_final_stage = stage_id == self.audio_stage_id or self.audio_stage_id == self.thinker_stage_id
+-                end_of_turn = bool(finished and is_final_stage)
++                _stage0_no_audio_final = False
++                _s0_fin = bool(finished or (stage_id == self.thinker_stage_id and getattr(completion, "finish_reason", None) == "stop"))
++                if (
++                    _s0_fin
++                    and stage_id == self.thinker_stage_id
++                    and not is_final_stage
++                    and not encoded_audio
++                    and not self._partial_emits.get(rid, 0)
++                ):
++                    _spoken_so_far = (
++                        state.coordinator.output_router.spoken_full.strip()
++                        if state is not None
++                        else (model_context_text or "").strip()
++                    )
++                    if not _spoken_so_far:
++                        _stage0_no_audio_final = True
++                end_of_turn = bool((finished and is_final_stage) or _stage0_no_audio_final)
+                 audio_complete = bool(finished and stage_id == self.audio_stage_id and "audio" in modalities)
++                if stage_id == self.thinker_stage_id and finished and os.environ.get("FISH_TOOL_TRACE") == "1":
++                    _fr = getattr(completion, "finish_reason", None)
++                    _r_len = len(state.coordinator.output_router.reasoning_full) if state is not None else -1
++                    _s_len = len(state.coordinator.output_router.spoken_full) if state is not None else len(model_context_text or "")
++                    _t_cnt = len(state.coordinator.output_router.tool_calls_full) if state is not None else len(tool_call_xml)
++                    _tail = "" if (_s_len > 0 or _t_cnt > 0) else repr(str(getattr(completion, "text", "") or "")[-300:])
++                    logger.info(
++                        "[TOOL_TRACE] THINKER_DONE req=%s fr=%r raw=%d reason=%d spoken=%d tools=%d pe=%d eot=%s tail=%s",
++                        rid, _fr, self._seen_raw_len.get(rid, 0), _r_len, _s_len, _t_cnt,
++                        self._partial_emits.get(rid, 0), end_of_turn, _tail,
++                    )
+                 if end_of_turn:
+                     self._seen_audio_samples.pop(rid, None)
+ 
+@@ -1477,7 +1765,15 @@ class FishRealtimeDataPlane(DuplexDataPlane):
+                         state.coordinator.eager_gate.mark_complete()
+                         held_by_gate = True
+                     else:
+-                        state._pending_post_turn_actions.append(state.coordinator.on_assistant_turn_complete())
++                        completed = state.coordinator.on_assistant_turn_complete()
++                        if not any(
++                            isinstance(action.metadata.get("tool_call_xml"), str)
++                            and action.metadata["tool_call_xml"] in completed.history_text
++                            for action in state._pending_post_turn_actions
++                        ):
++                            state._pending_post_turn_actions.append(completed)
++                        state._tool_history_version += 1
++                        state._tool_history_changed.set()
+ 
+                 if (
+                     not held_by_gate
+@@ -1486,22 +1782,31 @@ class FishRealtimeDataPlane(DuplexDataPlane):
+                         emitted_text or encoded_audio or tool_call_xml or model_context_text is not None or end_of_turn
+                     )
+                 ):
+-                    events.append(
+-                        self._build_channel_event(
+-                            request_id=rid,
+-                            model_turn_id=model_turn_id,
+-                            text=emitted_text,
+-                            audio_data=encoded_audio,
+-                            audio_format=response_format,
+-                            audio_duration_ms=audio_duration_ms,
+-                            sample_rate_hz=sample_rate_hz,
+-                            end_of_turn=end_of_turn,
+-                            audio_complete=audio_complete,
+-                            modalities=modalities,
+-                            tool_call=tool_call_xml,
+-                            model_context_text=model_context_text,
++                    # One delta may contain several independently completed
++                    # calls. Preserve their order and identity instead of
++                    # dropping all but the final one in this output chunk.
++                    ordered_tool_xml = tool_call_xml or [None]
++                    for index, parsed_tool_xml in enumerate(ordered_tool_xml):
++                        first = index == 0
++                        last = index == len(ordered_tool_xml) - 1
++                        if os.environ.get("FISH_TOOL_TRACE") == "1" and (parsed_tool_xml or end_of_turn):
++                            logger.info("[TOOL_TRACE] PROJ_EMIT req=%s tc=%s eot=%s", rid, bool(parsed_tool_xml), end_of_turn)
++                        events.append(
++                            self._build_channel_event(
++                                request_id=rid,
++                                model_turn_id=model_turn_id,
++                                text=emitted_text if first else "",
++                                audio_data=encoded_audio if first else "",
++                                audio_format=response_format,
++                                audio_duration_ms=audio_duration_ms if first else 0.0,
++                                sample_rate_hz=sample_rate_hz,
++                                end_of_turn=end_of_turn if last else False,
++                                audio_complete=audio_complete if last else False,
++                                modalities=modalities,
++                                tool_call=parsed_tool_xml,
++                                model_context_text=model_context_text if last else None,
++                            )
+                         )
+-                    )
+             return events
+ 
+         # Direct flat-dict fallback (for lightweight unit tests).
+@@ -1558,6 +1863,8 @@ class FishRealtimeDuplexPlugin(DuplexModelPlugin):
+     def __init__(self, encode_audio: EncodeAudio) -> None:
+         super().__init__(encode_audio)
+         self._fish_data_plane = FishRealtimeDataPlane(encode_audio)
++        self._consumed_tool_call_ids: set[str] = set()
++        self._tool_call_xml_by_id: dict[str, str] = {}
+         self.data_plane: DuplexDataPlane = self._fish_data_plane
+         self.thinker_stage_id: int = 0
+         self.turn_controller_stage_id: int | None = 1
+@@ -1652,7 +1959,7 @@ class FishRealtimeDuplexPlugin(DuplexModelPlugin):
+             supports_multi_session_same_replica=supports_multi_session,
+             supports_session_lease=True,
+             supports_audio_truncate=True,
+-            supports_text_only_turn=False,
++            supports_text_only_turn=True,
+             tool_mode="declared",
+             function_call_output_continuation="client_response_create",
+             max_tools=None,
+@@ -1661,6 +1968,11 @@ class FishRealtimeDuplexPlugin(DuplexModelPlugin):
+             target_barge_in_latency_ms=320,
+         )
+ 
++    @staticmethod
++    def _default_enable_thinking() -> bool:
++        raw = os.environ.get("FISH_ENABLE_THINKING", "1").strip().lower()
++        return raw not in ("0", "false", "no", "off")
++
+     def create_session_state(self) -> FishRealtimeSessionState:
+         return FishRealtimeSessionState(tts_mode=self._tts_mode)
+ 
+@@ -1701,6 +2013,94 @@ class FishRealtimeDuplexPlugin(DuplexModelPlugin):
+                 configured[self.turn_controller_stage_id] = atd_sp
+         return tuple(configured)
+ 
++    @staticmethod
++    def _apply_voice_and_thinking_to_cfg(
++        config: DuplexSessionConfig,
++        cfg: dict[str, object],
++        *,
++        default_enable_thinking: bool,
++    ) -> None:
++        from vllm_omni.engine.duplex.config import DuplexConfigError
++        from vllm_omni.model_executor.models.fish_realtime.duplex.voice_registry import (
++            VoiceRegistryError,
++            decode_inline_data_url,
++            get_fish_voice_registry,
++            is_inline_audio_data_url,
++        )
++
++        extra = getattr(config, "extra_body", None) or {}
++        if not isinstance(extra, Mapping):
++            extra = {}
++
++        if "enable_thinking" in extra and isinstance(extra["enable_thinking"], bool):
++            cfg["enable_thinking"] = bool(extra["enable_thinking"])
++        else:
++            cfg.setdefault("enable_thinking", default_enable_thinking)
++
++        tools = extra.get("realtime_tools")
++        if isinstance(tools, list) and tools:
++            cfg["realtime_tools"] = list(tools)
++        else:
++            cfg.pop("realtime_tools", None)
++        tool_choice = extra.get("realtime_tool_choice")
++        if isinstance(tool_choice, (str, Mapping)):
++            cfg["realtime_tool_choice"] = tool_choice
++        else:
++            cfg.pop("realtime_tool_choice", None)
++
++        ref_text_override = extra.get("ref_text") or extra.get("tts_ref_text")
++        ref_text_str = str(ref_text_override).strip() if isinstance(ref_text_override, str) and ref_text_override.strip() else None
++
++        # Inline data URI takes priority (validated, size- & duration-capped; raw server paths rejected).
++        inline_ref = getattr(config, "ref_audio", None) or extra.get("ref_audio") or extra.get("tts_ref_audio")
++        if isinstance(inline_ref, str) and inline_ref.strip():
++            if not is_inline_audio_data_url(inline_ref):
++                raise DuplexConfigError(
++                    "session ref_audio must be a base64 data URI (data:audio/...;base64,...) "
++                    "or upload a voice via POST /v1/audio/voices and pass its name as 'voice'.",
++                    code="invalid_ref_audio",
++                    param="ref_audio",
++                )
++            try:
++                rv = decode_inline_data_url(inline_ref, ref_text=ref_text_str)
++            except VoiceRegistryError as exc:
++                raise DuplexConfigError(str(exc), code="invalid_ref_audio", param="ref_audio") from exc
++            cfg["_resolved_voice"] = rv
++            cfg["voice_name"] = rv.voice_name
++            cfg["voice_created_at"] = rv.voice_created_at
++            if rv.ref_text:
++                cfg["ref_text"] = rv.ref_text
++            return
++
++        # Otherwise look up named voice in the registry (falling back to FISH_TTS_REF_AUDIO default).
++        voice_name = str(getattr(config, "voice", None) or "").strip()
++        reg = get_fish_voice_registry()
++        if voice_name and voice_name.lower() not in ("vivian",):
++            rv = reg.get_voice(voice_name)
++            if rv is None:
++                raise DuplexConfigError(
++                    f"Unknown voice '{voice_name}'. Upload a voice via POST /v1/audio/voices or list available voices via GET /v1/audio/voices.",
++                    code="voice_not_found",
++                    param="voice",
++                )
++            cfg["_resolved_voice"] = rv
++            cfg["voice_name"] = rv.voice_name
++            cfg["voice_created_at"] = rv.voice_created_at
++            effective_rt = ref_text_str or rv.ref_text
++            if effective_rt:
++                cfg["ref_text"] = effective_rt
++            else:
++                cfg.pop("ref_text", None)
++        else:
++            if voice_name and voice_name.lower() == "vivian":
++                cfg.pop("_resolved_voice", None)
++                cfg.pop("voice_name", None)
++                cfg.pop("voice_created_at", None)
++                if not ref_text_str:
++                    cfg.pop("ref_text", None)
++            if ref_text_str:
++                cfg["ref_text"] = ref_text_str
++
+     async def prepare_runtime_config(
+         self,
+         config: DuplexSessionConfig,
+@@ -1715,6 +2115,11 @@ class FishRealtimeDuplexPlugin(DuplexModelPlugin):
+         }
+         if self._tts_model_path:
+             cfg["tts_model"] = self._tts_model_path
++        self._apply_voice_and_thinking_to_cfg(
++            config,
++            cfg,
++            default_enable_thinking=self._default_enable_thinking(),
++        )
+         return cfg
+ 
+     def runtime_config_for_update(
+@@ -1727,6 +2132,11 @@ class FishRealtimeDuplexPlugin(DuplexModelPlugin):
+             updated["voice"] = config.voice
+         if getattr(config, "instructions", None) is not None:
+             updated["instructions"] = config.instructions
++        self._apply_voice_and_thinking_to_cfg(
++            config,
++            updated,
++            default_enable_thinking=bool(current.get("enable_thinking", self._default_enable_thinking())),
++        )
+         return updated
+ 
+     async def step_control_plane_audio(
+@@ -1809,6 +2219,8 @@ class FishRealtimeDuplexPlugin(DuplexModelPlugin):
+                         if callable(abort_ds) and self.tts_stage_id is not None:
+                             await abort_ds(active_req_id, from_stage_id=self.tts_stage_id)
+                 elif act.kind == "promote_eager_draft" and act.promoted_release is not None:
++                    _ptc = act.metadata.get("tool_call") if isinstance(act.metadata, Mapping) else None
++                    _ptc_str = _ptc if isinstance(_ptc, str) and _ptc else None
+                     if isinstance(active_req_id, str) and active_req_id:
+                         ev = self._fish_data_plane.build_promoted_release_event(
+                             act.promoted_release,
+@@ -1817,11 +2229,12 @@ class FishRealtimeDuplexPlugin(DuplexModelPlugin):
+                             response_format=sess_fmt,
+                             speed=float(sess_speed) if isinstance(sess_speed, (int, float)) else None,
+                             modalities=sess_mods,
++                            tool_call=_ptc_str,
+                         )
+                         if ev is not None:
+                             promoted_model_events.append(ev)
+                     else:
+-                        self._fish_data_plane.queue_promoted_release(session_id, act.promoted_release)
++                        self._fish_data_plane.queue_promoted_release(session_id, act.promoted_release, tool_call=_ptc_str)
+         result: dict[str, object] = {
+             "control_plane_payload": {"control_plane_actions": actions},
+             "fish_realtime_actions": actions,
+@@ -1859,7 +2272,7 @@ class FishRealtimeDuplexPlugin(DuplexModelPlugin):
+         final: bool,
+         sampling_params: object,
+     ) -> DuplexAppendPlan:
+-        del session_config, turn_seq
++        del turn_seq
+         state = self._fish_data_plane._session_states.get(fence.session_id)
+         addl: dict[str, Any] = {
+             "session_id": fence.session_id,
+@@ -1870,7 +2283,49 @@ class FishRealtimeDuplexPlugin(DuplexModelPlugin):
+         tts_model = runtime_config.get("tts_model") or self._tts_model_path
+         if isinstance(tts_model, str) and tts_model.strip():
+             addl["tts_model"] = tts_model.strip()
++        # Forward TTS reference voice (user-uploaded/inline from session runtime_config,
++        # or server default FISH_TTS_REF_*) WITH deterministic voice_name & voice_created_at
++        # so fish_speech_slow_ar._speaker_cache hits on clause 2+ and turn 2+.
++        enable_thinking = bool(runtime_config.get("enable_thinking", self._default_enable_thinking()))
++        self._fish_data_plane._starts_in_think_by_req[request_id] = enable_thinking
++        if state is not None:
++            state.coordinator.starts_in_think = enable_thinking
++            state.coordinator.output_router.direct_tool_names = (
++                _configured_tool_names(session_config)
++                | _configured_tool_names({"realtime_tools": runtime_config.get("realtime_tools")})
++            )
++            if os.environ.get("FISH_TOOL_TRACE") == "1" and state.coordinator.output_router.direct_tool_names:
++                logger.info("[TOOL_TRACE] DIRECT_TOOL_NAMES session=%s names=%s", fence.session_id, sorted(state.coordinator.output_router.direct_tool_names))
++        resolved_voice = runtime_config.get("_resolved_voice")
++        if resolved_voice is not None:
++            addl["ref_audio_wav"] = resolved_voice.wav
++            addl["ref_audio_sr"] = int(resolved_voice.sample_rate)
++            addl["voice_name"] = resolved_voice.voice_name
++            addl["voice_created_at"] = int(resolved_voice.voice_created_at)
++            eff_rt = runtime_config.get("ref_text") or resolved_voice.ref_text
++            if isinstance(eff_rt, str) and eff_rt.strip():
++                addl["ref_text"] = eff_rt.strip()
++            addl["fish_auto_lang"] = False
++        else:
++            from vllm_omni.model_executor.models.fish_realtime.duplex.voice_registry import (
++                get_fish_voice_registry,
++            )
++
++            reg = get_fish_voice_registry()
++            if reg.has_auto_voice_pack():
++                addl["fish_auto_lang"] = True
++            else:
++                resolved_voice = reg.resolve_default_voice()
++                if resolved_voice is not None:
++                    addl["ref_audio_wav"] = resolved_voice.wav
++                    addl["ref_audio_sr"] = int(resolved_voice.sample_rate)
++                    addl["voice_name"] = resolved_voice.voice_name
++                    addl["voice_created_at"] = int(resolved_voice.voice_created_at)
++                    eff_rt = runtime_config.get("ref_text") or resolved_voice.ref_text
++                    if isinstance(eff_rt, str) and eff_rt.strip():
++                        addl["ref_text"] = eff_rt.strip()
+         prompt_text = ""
++        tool_trace_call_ids: list[str] = []
+         mm_audio: list[tuple[np.ndarray, int]] = []
+         mm_advance_flags: list[bool] = []
+         mm_reset_flags: list[bool] = []
+@@ -1880,7 +2335,11 @@ class FishRealtimeDuplexPlugin(DuplexModelPlugin):
+         has_actions_key = False
+         is_generating = bool(final)
+ 
+-        instructions = str(runtime_config.get("instructions") or "").strip()
++        instructions = _format_tools_system_prompt(
++            str(runtime_config.get("instructions") or ""),
++            runtime_config.get("realtime_tools"),
++            tool_choice=runtime_config.get("realtime_tool_choice"),
++        )
+         if state is not None and not state._system_prompt_sent:
+             if instructions:
+                 prompt_text += f"<|im_start|>system\n{instructions}<|im_end|>\n"
+@@ -1900,7 +2359,98 @@ class FishRealtimeDuplexPlugin(DuplexModelPlugin):
+         is_interruption = False
+         has_pause_park = False
+         turn_boundary_closed = False
++        tool_progress_injected = False
+         if isinstance(payload, Mapping):
++            public_payload = {k: v for k, v in payload.items() if not str(k).startswith("_")}
++            if public_payload.get("type") == "conversation" and len(public_payload) == 1:
++                # A completed assistant turn is normally folded into C_turn by
++                # the next audio sidecar tick. Tool calls have no audible tail,
++                # so that tick may never arrive. Drain the retained turn here,
++                # before the corresponding tool result (or a new text user item),
++                # rather than asking the model to interpret an unlinked result.
++                # The strip's checkpoint restore travels with this append while
++                # its clean assistant XML becomes the leading prompt context.
++                if state is not None and state._pending_post_turn_actions:
++                    for action in state._pending_post_turn_actions:
++                        addl.update(action.checkpoint_directives)
++                        ckpt_buf.update(action.checkpoint_directives)
++                        if action.history_text:
++                            prompt_text += action.history_text
++                        if action.kind == "strip_think_history":
++                            pending_reset = True
++                            state._user_turn_open = False
++                            state._audio_start_open = False
++                    state._pending_post_turn_actions.clear()
++                workers = runtime_config.get("fish_worker_states")
++                if isinstance(workers, Mapping) and workers:
++                    progress = [
++                        {"call_id": call_id, **dict(worker)}
++                        for call_id, worker in workers.items()
++                        if isinstance(worker, Mapping) and worker.get("state") == "executing"
++                    ]
++                    if progress:
++                        prompt_text += "<|im_start|>user\n<tool_progress>\n" + json.dumps(
++                            progress, ensure_ascii=False, separators=(",", ":")
++                        ) + "\n</tool_progress><|im_end|>\n"
++                        tool_progress_injected = True
++                raw_pending = runtime_config.get("fish_tool_pending")
++                unconsumed = [
++                    tr
++                    for tr in (raw_pending if isinstance(raw_pending, list) else ())
++                    if isinstance(tr, Mapping)
++                    and isinstance(tr.get("call_id"), str)
++                    and tr["call_id"] not in self._consumed_tool_call_ids
++                ]
++                if unconsumed:
++                    # The terminal C_turn action can trail the client result.
++                    # Keep the exact generated XML by call id so a result that
++                    # arrives first still has its assistant/tool-call context.
++                    # Existing C_turn text wins; never duplicate that history.
++                    recovered = [
++                        xml
++                        for tr in unconsumed
++                        if (xml := self._tool_call_xml_by_id.get(str(tr.get("call_id", "")))) is not None
++                        and xml not in prompt_text
++                    ]
++                    if recovered:
++                        # Batch calls belong to one assistant turn, followed by
++                        # their collected tool responses, not interleaved chats.
++                        prompt_text += FishRealtimeOutputRouter.format_clean_assistant_history_turn("\n".join(recovered))
++                        if state is not None:
++                            state._user_turn_open = False
++                            state._audio_start_open = False
++                    if len(self._consumed_tool_call_ids) > 4096:
++                        self._consumed_tool_call_ids.clear()
++                        self._tool_call_xml_by_id.clear()
++                    for tr in unconsumed:
++                        self._consumed_tool_call_ids.add(str(tr["call_id"]))
++                    tool_trace_call_ids.extend(str(tr["call_id"]) for tr in unconsumed)
++                    # Match chat_template.jinja:131-142 verbatim:
++                    # <|im_start|>user\n<tool_response>\n{output}\n</tool_response><|im_end|>\n
++                    # Trailing <|im_end|>\n is appended by the is_generating block below.
++                    resp_blocks = "".join(f"\n<tool_response>\n{tr.get('output', '')}\n</tool_response>" for tr in unconsumed)
++                    prompt_text += "<|im_start|>user" + resp_blocks
++                    if state is not None:
++                        state._user_turn_open = True
++                    is_generating = True
++                else:
++                    conv = session_config.get("conversation") if isinstance(session_config, Mapping) else None
++                    user_texts: list[str] = []
++                    if isinstance(conv, list):
++                        for msg in reversed(conv):
++                            if not isinstance(msg, Mapping):
++                                continue
++                            if msg.get("role") != "user":
++                                break
++                            t = _extract_history_message_text(msg)
++                            if t:
++                                user_texts.append(t)
++                    user_texts.reverse()
++                    if user_texts:
++                        _ensure_user_turn_open()
++                        prompt_text += "\n".join(user_texts)
++                        is_generating = True
++
+             if payload.get("resident_interruption") is True:
+                 # Ordered resident barge-in / response.cancel control frame from
+                 # DuplexSessionRunner: run a 1-token control barrier (WITHOUT
+@@ -1914,7 +2464,7 @@ class FishRealtimeDuplexPlugin(DuplexModelPlugin):
+                 self._fish_data_plane._downstream_suppressed.add(request_id)
+                 if state is not None:
+                     state.coordinator.eager_gate.discard()
+-                    state.coordinator.output_router.reset(starts_in_think=True)
++                    state.coordinator.output_router.reset(starts_in_think=enable_thinking)
+                     state.coordinator.assistant_playing = False
+                     state._pending_post_turn_actions.clear()
+                     if state.coordinator.turn_state != DuplexTurnState.USER_SPEAKING:
+@@ -1999,18 +2549,35 @@ class FishRealtimeDuplexPlugin(DuplexModelPlugin):
+ 
+         if is_generating:
+             self._fish_data_plane._downstream_suppressed.discard(request_id)
+-            if not has_actions_key and state is not None:
+-                state.coordinator.output_router.reset(starts_in_think=True)
+-            if prompt_text and not prompt_text.endswith("<|im_start|>assistant\n<think>\n"):
+-                prompt_text += "<|im_end|>\n<|im_start|>assistant\n<think>\n"
++            _think_open = "<think>\n" if enable_thinking else "<think>\n\n</think>\n\n"
++            _asst_prefix = f"<|im_start|>assistant\n{_think_open}"
++            if state is not None:
++                state.coordinator.output_router.reset(starts_in_think=enable_thinking)
++            _duplex_progress_block = ""
++            if not tool_progress_injected:
++                _workers = runtime_config.get("fish_worker_states")
++                if isinstance(_workers, Mapping) and _workers:
++                    _active = [
++                        {"call_id": _cid, **dict(_w)}
++                        for _cid, _w in _workers.items()
++                        if isinstance(_w, Mapping) and _w.get("state") == "executing"
++                    ]
++                    if _active:
++                        _duplex_progress_block = "<|im_start|>user\n<tool_progress>\n" + json.dumps(
++                            _active, ensure_ascii=False, separators=(",", ":")
++                        ) + "\n</tool_progress><|im_end|>\n"
++            if prompt_text and not prompt_text.endswith(_asst_prefix):
++                prompt_text += f"<|im_end|>\n{_duplex_progress_block}{_asst_prefix}"
+             elif not prompt_text:
+                 if turn_boundary_closed or (state is not None and not state._user_turn_open):
+-                    prompt_text = "<|im_start|>assistant\n<think>\n"
++                    prompt_text = f"{_duplex_progress_block}{_asst_prefix}"
+                 else:
+-                    prompt_text = "<|im_end|>\n<|im_start|>assistant\n<think>\n"
++                    prompt_text = f"<|im_end|>\n{_duplex_progress_block}{_asst_prefix}"
+             if state is not None:
+                 state._user_turn_open = False
+             self._fish_data_plane._enqueue_segment_kind(request_id, "generate")
++            if os.environ.get("FISH_TOOL_TRACE") == "1":
++                logger.info("[TOOL_TRACE] SEG_ENQ_GEN req=%s q=%s", request_id, list(self._fish_data_plane._segment_queue.get(request_id, ())))
+             sp_override: object | None = None
+         else:
+             # Prefill-only step (1s streaming audio block, eager rollback, barge-in
+@@ -2020,6 +2587,8 @@ class FishRealtimeDuplexPlugin(DuplexModelPlugin):
+             if has_pause_park:
+                 self._fish_data_plane._drop_superseded_generate_segments(request_id)
+             self._fish_data_plane._enqueue_segment_kind(request_id, "interruption" if is_interruption else "prefill")
++            if is_interruption and os.environ.get("FISH_TOOL_TRACE") == "1":
++                logger.info("[TOOL_TRACE] SEG_ENQ_INT req=%s q=%s", request_id, list(self._fish_data_plane._segment_queue.get(request_id, ())))
+             if isinstance(sampling_params, SamplingParams):
+                 sp_override = sampling_params.clone()
+                 sp_override.max_tokens = 1
+@@ -2033,6 +2602,32 @@ class FishRealtimeDuplexPlugin(DuplexModelPlugin):
+         }
+         if ckpt_buf:
+             prompt["model_intermediate_buffer"] = ckpt_buf
++        if tool_trace_call_ids and os.environ.get("FISH_TOOL_TRACE") == "1":
++            conversation = session_config.get("conversation")
++            history_tail = []
++            if isinstance(conversation, list):
++                for item in conversation[-6:]:
++                    if not isinstance(item, Mapping):
++                        continue
++                    content = item.get("content")
++                    history_tail.append({
++                        "type": item.get("type"),
++                        "role": item.get("role"),
++                        "content_types": [part.get("type") for part in content if isinstance(part, Mapping)] if isinstance(content, list) else [],
++                    })
++            logger.info(
++                "[TOOL_TRACE] PROMPT_CONTEXT restore=%r history_tail=%s audio_units=%d",
++                ckpt_buf.get(CHECKPOINT_RESTORE_TAG_KEY),
++                history_tail,
++                len(mm_audio),
++            )
++            logger.info(
++                "[TOOL_TRACE] MODEL_PROMPT session=%s calls=%s prompt_chars=%d prompt=%r",
++                fence.session_id,
++                tool_trace_call_ids,
++                len(prompt_text),
++                prompt_text[:4096] + ("\n...[TOOL_TRACE_TRUNCATED]" if len(prompt_text) > 4096 else ""),
++            )
+         if mm_audio:
+             prompt["multi_modal_data"] = {"audio": mm_audio}
+             prompt["mm_processor_kwargs"] = {
+@@ -2070,6 +2665,18 @@ class FishRealtimeDuplexPlugin(DuplexModelPlugin):
+         req_id = getattr(output, "request_id", None)
+         if stage_id == self.thinker_stage_id and isinstance(req_id, str):
+             seg_kind = self._fish_data_plane._peek_segment_kind(req_id)
++            if segment_finished and os.environ.get("FISH_TOOL_TRACE") == "1":
++                _outs = getattr(output, "outputs", ()) or ()
++                _comp = next(iter(_outs), None)
++                _rtxt = str(getattr(_comp, "text", "") or getattr(output, "text", "") or "")
++                _fr = getattr(_comp, "finish_reason", None)
++                _seen = self._fish_data_plane._seen_raw_len.get(req_id, 0)
++                _tail = _rtxt[_seen:] if len(_rtxt) >= _seen else _rtxt
++                logger.info(
++                    "[TOOL_TRACE] DECIDE_FIN req=%s seg=%s q=%s fr=%r raw_len=%d seen=%d new=%r tail=%r",
++                    req_id, seg_kind, list(self._fish_data_plane._segment_queue.get(req_id, ())),
++                    _fr, len(_rtxt), _seen, _tail[:200], _rtxt[-700:],
++                )
+             if seg_kind in ("prefill", "interruption"):
+                 inter_completed = False
+                 if segment_finished:
+@@ -2117,9 +2724,10 @@ class FishRealtimeDuplexPlugin(DuplexModelPlugin):
+         if not outputs:
+             return None
+         raw_text = str(getattr(outputs[0], "text", "") or "")
++        _sit = self._fish_data_plane._starts_in_think_by_req.get(req_id, self._default_enable_thinking())
+         router = self._fish_data_plane._partial_routers.setdefault(
+             req_id,
+-            FishRealtimeOutputRouter(starts_in_think=True, tts_mode=self._tts_mode),
++            FishRealtimeOutputRouter(starts_in_think=_sit, tts_mode=self._tts_mode),
+         )
+         session_id = duplex_session_id_from_request_id(req_id) if isinstance(req_id, str) else None
+         state = self._fish_data_plane._session_states.get(session_id) if session_id is not None else None
+@@ -2153,7 +2761,7 @@ class FishRealtimeDuplexPlugin(DuplexModelPlugin):
+         spoken_chunk = "".join(routed.tts_chunks)
+         close_only = False
+         if finished:
+-            router.reset(starts_in_think=True)
++            router.reset(starts_in_think=self._fish_data_plane._starts_in_think_by_req.get(req_id, self._default_enable_thinking()))
+             # Keep _partial_seen_raw_len separated from per-turn parser state.
+             self._fish_data_plane._partial_seen_raw_len[req_id] = len(raw_text)
+             self._fish_data_plane._partial_emits[req_id] = 0
+@@ -2212,9 +2820,217 @@ class FishRealtimeDuplexPlugin(DuplexModelPlugin):
+             target_stage_id=self.tts_stage_id,
+         )
+ 
++    def runtime_config_for_tool_progress(
++        self,
++        runtime_config: Mapping[str, object],
++        *,
++        call_id: str,
++        name: str,
++        state: str,
++    ) -> dict[str, object]:
++        """Track worker activity separately from completed tool_result payloads."""
++        updated = dict(runtime_config)
++        workers = dict(updated.get("fish_worker_states") or {})
++        workers[call_id] = {"name": name, "state": state}
++        while len(workers) > 32:
++            workers.pop(next(iter(workers)))
++        updated["fish_worker_states"] = workers
++        return updated
++
++    def note_published_function_call(
++        self,
++        runtime_config: Mapping[str, object],
++        *,
++        call_id: str,
++        history_len: int,
++        source_id: int | None = None,
++    ) -> dict[str, object]:
++        """Record the original call anchor instead of guessing it at result time."""
++        updated = dict(runtime_config)
++        origins = dict(updated.get("fish_tool_origins") or {})
++        origins[call_id] = {"history_len": history_len, "source_id": source_id}
++        updated["fish_tool_origins"] = origins
++        return updated
++
++    async def wait_for_tool_followup(self, session_id: str, *, timeout_s: float = 45.0, epoch: int | None = None) -> bool | None:
++        """Wait for the originating tool-call turn before adding a result turn.
++
++        A fast tool can finish while the model's tool-call turn is still open.
++        Starting a resumable assistant then loses the matching C_turn, so the
++        model sees a result but not a completed call and may call it again.
++        Other plugins without this hook keep their existing continuation path.
++        """
++        state = self._fish_data_plane._session_states.get(session_id)
++        if state is None or state._pending_post_turn_actions:
++            return True
++        if state.coordinator._last_tool_call_xml is None and state.coordinator.turn_state == DuplexTurnState.IDLE:
++            return True
++        if epoch is not None and state.coordinator.epoch != epoch:
++            return None
++        # Do not let a previous assistant turn's completion release this wait.
++        state._tool_history_changed.clear()
++        cancelled = asyncio.get_running_loop().create_future()
++        state._tool_followup_cancel_futures.add(cancelled)
++        deadline = time.monotonic() + max(0.01, float(timeout_s))
++        if os.environ.get("FISH_TOOL_TRACE") == "1":
++            logger.info("[TOOL_TRACE] WAIT_TOOL_TURN session=%s", session_id)
++        try:
++            while True:
++                if epoch is not None and state.coordinator.epoch != epoch:
++                    if os.environ.get("FISH_TOOL_TRACE") == "1":
++                        logger.info("[TOOL_TRACE] TOOL_TURN_CANCELLED_EPOCH session=%s", session_id)
++                    return None
++                remaining = deadline - time.monotonic()
++                if remaining <= 0:
++                    logger.warning("Tool-call turn did not complete before its deadline: %s", session_id)
++                    return False
++                work = asyncio.ensure_future(state._tool_history_changed.wait())
++                try:
++                    done, _ = await asyncio.wait(
++                        {work, cancelled},
++                        timeout=remaining,
++                        return_when=asyncio.FIRST_COMPLETED,
++                    )
++                finally:
++                    if not work.done():
++                        work.cancel()
++                if cancelled in done:
++                    if os.environ.get("FISH_TOOL_TRACE") == "1":
++                        logger.info("[TOOL_TRACE] TOOL_TURN_CANCELLED session=%s", session_id)
++                    return None
++                if state._pending_post_turn_actions:
++                    if os.environ.get("FISH_TOOL_TRACE") == "1":
++                        logger.info("[TOOL_TRACE] TOOL_TURN_READY session=%s version=%d", session_id, state._tool_history_version)
++                    return True
++                if state.coordinator._last_tool_call_xml is None and state.coordinator.turn_state == DuplexTurnState.IDLE:
++                    return True
++        except TimeoutError:
++            logger.warning("Tool-call turn timed out while awaiting completion: %s", session_id)
++            return False
++        finally:
++            state._tool_followup_cancel_futures.discard(cancelled)
++
++    def cancel_waiting_tool_followups(self, session_id: str) -> None:
++        """Abort obsolete waits when the user cancels/intervenes in a tool turn."""
++        state = self._fish_data_plane._session_states.get(session_id)
++        if state is None:
++            return
++        for future in tuple(state._tool_followup_cancel_futures):
++            if not future.done():
++                future.set_result(None)
++
++    def runtime_config_for_function_output(
++        self,
++        config: DuplexSessionConfig,
++        current: Mapping[str, object],
++        item: Mapping[str, object],
++        *,
++        history_len: int | None = None,
++    ) -> dict[str, object]:
++        """Queue an accepted ``function_call_output`` for ``<tool_response>`` readback on ``response.create``."""
++        del config, history_len
++        from vllm_omni.engine.duplex.plugin import DuplexRuntimeConfigError
++
++        call_id = item.get("call_id")
++        output = item.get("output")
++        if not isinstance(call_id, str) or not call_id:
++            raise DuplexRuntimeConfigError(
++                "function_call_output requires call_id",
++                code="invalid_function_call_output",
++            )
++        if not isinstance(output, str):
++            raise DuplexRuntimeConfigError(
++                "function_call_output requires a string output",
++                code="invalid_function_call_output",
++            )
++        updated = dict(current)
++        remaining_workers = dict(updated.get("fish_worker_states") or {})
++        remaining_workers.pop(call_id, None)
++        updated["fish_worker_states"] = remaining_workers
++        existing = current.get("fish_tool_pending")
++        pending_list = [
++            tr
++            for tr in (existing if isinstance(existing, list) else ())
++            if isinstance(tr, Mapping)
++            and isinstance(tr.get("call_id"), str)
++            and tr["call_id"] not in self._consumed_tool_call_ids
++        ]
++        pending_list.append(
++            {
++                "call_id": call_id,
++                "name": str(item.get("name") or ""),
++                "arguments": str(item.get("arguments") or ""),
++                "output": output,
++            }
++        )
++        updated["fish_tool_pending"] = pending_list
++        if os.environ.get("FISH_TOOL_TRACE") == "1":
++            logger.info(
++                "[TOOL_TRACE] CLIENT_RESULT call_id=%s name=%r output_chars=%d output=%r",
++                call_id,
++                str(item.get("name") or ""),
++                len(output),
++                output[:4096] + ("\n...[TOOL_TRACE_TRUNCATED]" if len(output) > 4096 else ""),
++            )
++        return updated
++
++    def has_pending_tool_followup(self, runtime_config: Mapping[str, object]) -> bool:
++        pending = runtime_config.get("fish_tool_pending")
++        if not isinstance(pending, list) or not pending:
++            return False
++        return any(
++            isinstance(tr, Mapping)
++            and isinstance(tr.get("call_id"), str)
++            and tr["call_id"] not in self._consumed_tool_call_ids
++            for tr in pending
++        )
++
++    def prune_tool_followups(
++        self,
++        runtime_config: Mapping[str, object],
++        *,
++        history_source_ids: Any,
++    ) -> Mapping[str, object] | None:
++        del history_source_ids
++        pending = runtime_config.get("fish_tool_pending")
++        if not isinstance(pending, list) or not pending:
++            return None
++        kept = [
++            tr
++            for tr in pending
++            if isinstance(tr, Mapping)
++            and isinstance(tr.get("call_id"), str)
++            and tr["call_id"] not in self._consumed_tool_call_ids
++        ]
++        if len(kept) == len(pending):
++            return None
++        updated = dict(runtime_config)
++        updated["fish_tool_pending"] = kept
++        return updated
++
+     def parse_function_call(self, model_result: Mapping[str, object]) -> dict[str, str] | None:
+         raw = model_result.get("tool_call") or model_result.get("text")
+-        if not isinstance(raw, str) or "<tool_call>" not in raw:
++        if not isinstance(raw, str):
++            return None
++        # Some Thinker outputs use a declared tool's own XML element rather
++        # than the trained <tool_call> envelope. The streaming router emits
++        # such a block only for a declared name; still parse its actual args.
++        direct = _DIRECT_TOOL_RE.fullmatch(raw.strip())
++        if direct is not None and direct.group(1) != "tool_call":
++            call_id = str(model_result.get("call_id") or f"call_{uuid.uuid4().hex[:12]}")
++            name = direct.group(1)
++            try:
++                arguments = _parse_direct_tool_arguments(direct.group(2))
++            except (json.JSONDecodeError, ValueError) as exc:
++                logger.warning("Invalid direct tool arguments for %s: %s", name, exc)
++                return None
++            self._tool_call_xml_by_id[call_id] = raw.strip()
++            if len(self._tool_call_xml_by_id) > 4096:
++                self._tool_call_xml_by_id.clear()
++            if os.environ.get("FISH_TOOL_TRACE") == "1":
++                logger.info("[TOOL_TRACE] DIRECT_MODEL_CALL name=%s call_id=%s arguments=%r", name, call_id, arguments)
++            return {"call_id": call_id, "name": name, "arguments": json.dumps(arguments, ensure_ascii=False)}
++        if "<tool_call>" not in raw:
+             return None
+         start = raw.find("<tool_call>") + len("<tool_call>")
+         end = raw.find("</tool_call>", start)
+@@ -2242,8 +3058,15 @@ class FishRealtimeDuplexPlugin(DuplexModelPlugin):
+                 except (json.JSONDecodeError, ValueError):
+                     parsed_val = raw_val
+                 parsed_args[key] = parsed_val
++            raw_cid = model_result.get("call_id")
++            call_id = str(raw_cid).strip() if isinstance(raw_cid, str) and raw_cid.strip() else f"call_{uuid.uuid4().hex[:12]}"
++            self._tool_call_xml_by_id[call_id] = raw[raw.find("<tool_call>"):end + len("</tool_call>")]
++            if len(self._tool_call_xml_by_id) > 4096:
++                self._tool_call_xml_by_id.clear()
++            if os.environ.get("FISH_TOOL_TRACE") == "1":
++                logger.info("[TOOL_TRACE] MODEL_CALL name=%s call_id=%s arguments=%r", func_name, call_id, parsed_args)
+             return {
+-                "call_id": "call_0",
++                "call_id": call_id,
+                 "name": func_name,
+                 "arguments": json.dumps(parsed_args, ensure_ascii=False),
+             }
+@@ -2256,7 +3079,7 @@ class FishRealtimeDuplexPlugin(DuplexModelPlugin):
+             return None
+         args = doc.get("arguments", {})
+         return {
+-            "call_id": str(doc.get("id") or doc.get("call_id") or "call_0"),
++            "call_id": str(doc.get("id") or doc.get("call_id") or model_result.get("call_id") or f"call_{uuid.uuid4().hex[:12]}"),
+             "name": str(doc["name"]),
+             "arguments": args if isinstance(args, str) else json.dumps(args, ensure_ascii=False),
+         }
+diff --git a/vllm_omni/model_executor/models/fish_realtime/duplex/turn_controller.py b/vllm_omni/model_executor/models/fish_realtime/duplex/turn_controller.py
+index 6a81692..ced43e1 100644
+--- a/vllm_omni/model_executor/models/fish_realtime/duplex/turn_controller.py
++++ b/vllm_omni/model_executor/models/fish_realtime/duplex/turn_controller.py
+@@ -4,6 +4,8 @@
+ 
+ from __future__ import annotations
+ 
++import os
++
+ from collections.abc import Awaitable, Callable
+ 
+ import numpy as np
+@@ -89,6 +91,10 @@ class FishAtdTurnController(TurnController):
+         if self._preroll_chunks > 0:
+             self._mel.append(np.zeros(self._preroll_chunks * CHUNK_SAMPLES, dtype=np.float32))
+         self._aggregator = TwoChunkAggregator(TURN_TOKEN_ORDER, aggregator_params)
++        k_confirm = int(os.environ.get("FISH_ATD_K_CONFIRM", k_confirm))
++        max_silent_chunks = int(os.environ.get("FISH_ATD_MAX_SILENT_CHUNKS", max_silent_chunks))
++        confirm_extra_chunks = int(os.environ.get("FISH_ATD_CONFIRM_EXTRA_CHUNKS", confirm_extra_chunks))
++        self._base_confirm_extra_chunks = confirm_extra_chunks
+         self._state_machine = TurnStateMachine(
+             k_confirm=k_confirm,
+             max_silent_chunks=max_silent_chunks,
+@@ -112,6 +118,10 @@ class FishAtdTurnController(TurnController):
+     def ctx_chunk(self) -> int:
+         return self._ctx_chunk
+ 
++    def set_dynamic_confirm_extra_chunks(self, extra: int) -> None:
++        """Temporarily extend the EAGER_END confirmation window without altering base config."""
++        self._state_machine.confirm_extra_chunks = self._base_confirm_extra_chunks + max(0, int(extra))
++
+     @property
+     def samples_to_decision(self) -> int:
+         """Remaining caller PCM to finalize the next ATD decision, including lookahead."""
+@@ -124,6 +134,7 @@ class FishAtdTurnController(TurnController):
+             self._mel.append(np.zeros(self._preroll_chunks * CHUNK_SAMPLES, dtype=np.float32))
+         self._aggregator.reset()
+         self._state_machine.reset()
++        self._state_machine.confirm_extra_chunks = self._base_confirm_extra_chunks
+         self._reset_policy.reset()
+         self._next_chunk = 0
+         self._mel_start_frame = 0
+diff --git a/vllm_omni/model_executor/models/fish_realtime/thinker.py b/vllm_omni/model_executor/models/fish_realtime/thinker.py
+index a09979d..d31b4d3 100644
+--- a/vllm_omni/model_executor/models/fish_realtime/thinker.py
++++ b/vllm_omni/model_executor/models/fish_realtime/thinker.py
+@@ -62,7 +62,7 @@ def _maybe_install_flashinfer_gdn(model: nn.Module, vllm_config: VllmConfig) ->
+     speculative decoding (MTP) or prefix caching is enabled and use vLLM's native
+     Qwen3.5 GDN kernel instead.
+     """
+-    if not current_platform.is_cuda_alike():
++    if not current_platform.is_cuda():
+         return
+     if vllm_config.speculative_config is not None or getattr(vllm_config.cache_config, "enable_prefix_caching", False):
+         return
+diff --git a/vllm_omni/model_executor/models/fish_speech/fish_speech_dac_decoder.py b/vllm_omni/model_executor/models/fish_speech/fish_speech_dac_decoder.py
+index c4feb5a..7a8ffc7 100644
+--- a/vllm_omni/model_executor/models/fish_speech/fish_speech_dac_decoder.py
++++ b/vllm_omni/model_executor/models/fish_speech/fish_speech_dac_decoder.py
+@@ -257,7 +257,7 @@ class FishSpeechDACDecoder(nn.Module):
+         codec.eval()
+         self._codec = codec
+         self._codec_decode_takes_lengths = len(inspect.signature(codec.decode).parameters) >= 2
+-        if self._cuda_graphs and not current_omni_platform.is_cuda():
++        if self._cuda_graphs and not current_omni_platform.is_cuda_alike():
+             logger.warning("fish_speech_dac_cuda_graphs needs CUDA; decoding with the module decoder")
+             self._cuda_graphs = self._stateful = False
+         if codec.decoder is not None and self._cuda_graphs:
+diff --git a/vllm_omni/model_executor/stage_input_processors/fish_realtime.py b/vllm_omni/model_executor/stage_input_processors/fish_realtime.py
+index a9c758d..8161493 100644
+--- a/vllm_omni/model_executor/stage_input_processors/fish_realtime.py
++++ b/vllm_omni/model_executor/stage_input_processors/fish_realtime.py
+@@ -230,6 +230,9 @@ def _is_close_only(source_output: Any, info: Mapping[str, Any]) -> bool:
+     return bool(_unwrap_scalar(info.get("fish_tts_close_only", False)))
+ 
+ 
++_auto_lang_by_session: dict[str, str | None] = {}
++
++
+ def thinker2s2pro(
+     source_outputs: list[Any],
+     prompt: Any = None,
+@@ -281,9 +284,55 @@ def thinker2s2pro(
+         max_new_tokens = _unwrap_scalar(info.get("tts_max_new_tokens"))
+         ref_audio = _extract_ref_audio_wav_sr(info)
+         ref_text = _unwrap_scalar(info.get("ref_text", info.get("tts_ref_text")))
++        voice_name_val = _unwrap_scalar(info.get("voice_name"))
++        voice_created_at_val = _unwrap_scalar(info.get("voice_created_at"))
++        if (ref_audio is None or not isinstance(ref_text, str) or not ref_text.strip()) and bool(
++            _unwrap_scalar(info.get("fish_auto_lang", False))
++        ):
++            import logging as _lg
++            from vllm_omni.model_executor.models.fish_realtime.duplex.voice_registry import (
++                detect_tts_language,
++                get_fish_voice_registry,
++                strip_tts_inline_tags,
++            )
++
++            sess_key = str(_unwrap_scalar(info.get("session_id")) or "")
++            detected_lang = detect_tts_language(spoken)
++            if detected_lang is None:
++                stripped_no_tags = strip_tts_inline_tags(spoken)
++                has_letters = any(ch.isalpha() for ch in stripped_no_tags)
++                if not has_letters and sess_key:
++                    detected_lang = _auto_lang_by_session.get(sess_key)
++                elif sess_key:
++                    _auto_lang_by_session[sess_key] = None
++            elif sess_key:
++                if len(_auto_lang_by_session) > 256:
++                    _auto_lang_by_session.clear()
++                _auto_lang_by_session[sess_key] = detected_lang
++
++            auto_rv = get_fish_voice_registry().resolve_auto_voice_for_lang(detected_lang)
++            if auto_rv is not None and auto_rv.ref_text:
++                ref_audio = (auto_rv.wav, int(auto_rv.sample_rate))
++                ref_text = auto_rv.ref_text
++                voice_name_val = auto_rv.voice_name
++                voice_created_at_val = int(auto_rv.voice_created_at)
++                _lg.getLogger(__name__).info(
++                    "[AUTO-VOICE] req=%s lang=%s voice=%s",
++                    getattr(source_output, "request_id", "?"),
++                    detected_lang,
++                    voice_name_val,
++                )
++            else:
++                ref_audio = None
++                ref_text = None
++                _lg.getLogger(__name__).info(
++                    "[AUTO-VOICE] req=%s lang=%s voice=text-only",
++                    getattr(source_output, "request_id", "?"),
++                    detected_lang,
++                )
+         if ref_audio is None or not isinstance(ref_text, str) or not ref_text.strip():
+             prompt_ids, normalized_text = build_fish_text_only_prompt_ids(tokenizer, spoken)
+-            s2_info: dict[str, Any] = {"text": [normalized_text]}
++            s2_info: dict[str, Any] = {"text": [normalized_text], "meta": {"replace_streaming_prompt": True}}
+             if max_new_tokens is not None:
+                 s2_info["max_new_tokens"] = [int(max_new_tokens)]
+             next_inputs.append(
+@@ -309,11 +358,12 @@ def thinker2s2pro(
+             "ref_audio_wav": wav_t,
+             "ref_audio_sr": int(sr),
+             "fish_structured_voice_clone": True,
++            "meta": {"replace_streaming_prompt": True},
+         }
+-        for key in ("voice_name", "voice_created_at"):
+-            val = _unwrap_scalar(info.get(key))
+-            if val is not None:
+-                s2_clone_info[key] = val
++        if voice_name_val is not None:
++            s2_clone_info["voice_name"] = voice_name_val
++        if voice_created_at_val is not None:
++            s2_clone_info["voice_created_at"] = voice_created_at_val
+         if max_new_tokens is not None:
+             s2_clone_info["max_new_tokens"] = int(max_new_tokens)
+         next_inputs.append(
+@@ -351,6 +401,8 @@ def thinker2qwen3tts(
+         }
+         if close_only:
+             tts_info["fish_tts_close_only"] = [True]
++        else:
++            tts_info["meta"] = {"replace_streaming_prompt": True}
+         if task_type == "Base":
+             if info.get("tts_ref_audio") is not None:
+                 tts_info["ref_audio"] = [info["tts_ref_audio"]]
+@@ -359,6 +411,8 @@ def thinker2qwen3tts(
+             tts_info["x_vector_only_mode"] = [bool(info.get("tts_x_vector_only_mode", False))]
+         else:
+             tts_info["speaker"] = [str(info.get("tts_speaker", "Vivian"))]
++        import logging as _lg
++        _lg.getLogger(__name__).info("[TTS-IN] req=%s close_only=%s lang=%r spk=%r max_tok=%s text=%r", getattr(source_output, "request_id", "?"), close_only, language, tts_info.get("speaker"), tts_info["max_new_tokens"], spoken)
+         prompt_len = _estimate_qwen3_tts_prompt_len(tts_info, task_type=task_type, info=info)
+         next_inputs.append(
+             OmniTokensPrompt(
+@@ -425,6 +479,8 @@ def thinker2drama3(
+         if close_only:
+             drama_info["max_new_tokens"] = 1
+             drama_info["fish_tts_close_only"] = True
++        else:
++            drama_info["meta"] = {"replace_streaming_prompt": True}
+         ref_codes = _unwrap_scalar(info.get("ref_codes", info.get("ref_audio_codes")))
+         ref_text = _unwrap_scalar(info.get("ref_text", info.get("tts_ref_text")))
+         if ref_codes is not None:
+diff --git a/vllm_omni/outputs/output_processor.py b/vllm_omni/outputs/output_processor.py
+index 3d1e5bd..72d8d41 100644
+--- a/vllm_omni/outputs/output_processor.py
++++ b/vllm_omni/outputs/output_processor.py
+@@ -783,6 +783,8 @@ class MultimodalOutputProcessor(VLLMOutputProcessor):
+         engine_core_timestamp: float | None = None,
+         iteration_stats: IterationStats | None = None,
+         weight_version: str | None = None,
++        packed_logprobs: Any = None,
++        first_output_idx: int = 0,
+     ) -> OutputProcessorOutput:
+         default_mm_type = _modality_to_type_string(self.output_modality)
+ 
+@@ -868,12 +870,37 @@ class MultimodalOutputProcessor(VLLMOutputProcessor):
+             iteration_stats=iteration_stats,
+         )
+ 
++        upstream_lp = None
++        if upstream_outputs and any(getattr(eco, "new_logprobs", None) is not None for eco in upstream_outputs):
++            import numpy as _np
++            from vllm.v1.outputs import LogprobsLists as _LogprobsLists
++            _ids, _lps, _ranks, _cu = [], [], [], []
++            _off = 0
++            for _eco in upstream_outputs:
++                _cu.append(_off)
++                _nlp = getattr(_eco, "new_logprobs", None)
++                if _nlp is not None:
++                    _ids.append(_nlp.logprob_token_ids)
++                    _lps.append(_nlp.logprobs)
++                    _ranks.append(_nlp.sampled_token_ranks)
++                    _off += len(_nlp.logprobs)
++            if _lps:
++                upstream_lp = _LogprobsLists(
++                    _np.concatenate(_ids, axis=0),
++                    _np.concatenate(_lps, axis=0),
++                    _np.concatenate(_ranks, axis=0),
++                    _cu,
++                )
++        elif packed_logprobs is not None and len(upstream_outputs) == len(engine_core_outputs):
++            upstream_lp = packed_logprobs
++
+         # Delegate text/pooling outputs to upstream.
+         upstream_processed = super().process_outputs(
+             upstream_outputs,
+             engine_core_timestamp=engine_core_timestamp,
+             iteration_stats=iteration_stats,
+             weight_version=weight_version,
++            packed_logprobs=upstream_lp,
+         )
+         return OutputProcessorOutput(
+             request_outputs=admission_outputs + mm_request_outputs + upstream_processed.request_outputs,
+diff --git a/vllm_omni/worker/triton_attention_warmup.py b/vllm_omni/worker/triton_attention_warmup.py
+index 0873e56..9e00b86 100644
+--- a/vllm_omni/worker/triton_attention_warmup.py
++++ b/vllm_omni/worker/triton_attention_warmup.py
+@@ -18,6 +18,7 @@ FlashInfer.
+ """
+ 
+ from __future__ import annotations
++from array import array
+ 
+ from typing import Any
+ 
+@@ -124,7 +125,7 @@ def _run_lone_prefill(worker: Any, num_tokens: int) -> None:
+             mm_features=[],
+             sampling_params=SamplingParams(max_tokens=1, temperature=0.0),
+             pooling_params=None,
+-            block_ids=tuple(block_ids),
++            packed_block_ids=tuple(array("i", g) for g in block_ids),
+             num_computed_tokens=0,
+             lora_request=None,
+             prefill_token_ids=token_ids,
+diff --git a/vllm_omni/worker_v2/omni_generation_model_runner.py b/vllm_omni/worker_v2/omni_generation_model_runner.py
+index b22ea5f..7e25f72 100644
+--- a/vllm_omni/worker_v2/omni_generation_model_runner.py
++++ b/vllm_omni/worker_v2/omni_generation_model_runner.py
+@@ -10,6 +10,7 @@ buffer and lifecycle hooks.
+ """
+ 
+ from __future__ import annotations
++from array import array
+ 
+ from dataclasses import replace
+ from typing import Any
+@@ -255,7 +256,7 @@ class OmniGenerationModelRunner(OmniGPUModelRunner):
+                 mm_features=[],
+                 sampling_params=None,
+                 pooling_params=None,
+-                block_ids=block_ids if block_ids is not None else tuple(),
++                packed_block_ids=tuple(g if isinstance(g, array) else array("i", g) for g in block_ids) if block_ids is not None else tuple(),
+                 num_computed_tokens=0,
+                 lora_request=None,
+                 prompt_embeds=None,
