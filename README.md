@@ -13,7 +13,7 @@ cdna-duplex-live/
 │   ├── scripts/             # Launch, quantization, benchmark, and live test scripts
 │   ├── quant/               # MXFP4 MoE quantization helper + index snapshot
 │   └── aiter_configs/       # Tuned AITER CSV config (fmoe_mi350p_128.csv)
-├── docs/                    # Engineering handoffs (HANDOFF.md .. HANDOFF_6.md, staging notes)
+├── docs/                    # Staging notes (README_STAGING.md)
 └── LICENSE                  # MIT (see server/patches/NOTICE for Apache-2.0 server patchset)
 ```
 
